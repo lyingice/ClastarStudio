@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """从 CDN 拉取指定方块名对应的 blockstates + models（含 parent 链）。
 
 用法：
@@ -6,6 +6,7 @@
 """
 import json
 import pathlib
+import re
 import sys
 import threading
 import urllib.request
@@ -60,10 +61,22 @@ def fetch(rel):
 
 def main():
     cat = json.loads(CATALOG.read_text(encoding='utf-8'))
-    names = sorted({
-        i['name'] for i in cat.get('items', [])
-        if i.get('category') == 'block' and i.get('name')
-    })
+    # 纹理名会带 _top/_side/_bottom 等后缀，真正的方块 ID 是去掉后缀的 base，
+    # 所以两边都试，避免像 bell 这种「方块名在 item 分类、但承载纹理在 block 分类」的漏网
+    SUFFIX = re.compile(r'_(top|bottom|side|front|back|end|on|lit|outer|inner|inside|particle|stage\d+|top_on|bottom_on|side_on|side_overlay)$')
+    names = set()
+    for i in cat.get('items', []):
+        n = i.get('name')
+        if not n:
+            continue
+        if i.get('category') == 'block':
+            names.add(n)
+            m = SUFFIX.search(n)
+            if m:
+                base = n[:m.start()]
+                if base:
+                    names.add(base)
+    names = sorted(names)
     print('block names:', len(names))
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         list(ex.map(lambda n: fetch('blockstates/%s.json' % n), names))
