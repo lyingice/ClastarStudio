@@ -17,7 +17,8 @@ const PWAssets = (() => {
   let localCache = null;
   let localPromise = null;
   const CAT_RANK = { block:0, item:1, entity:2, particle:3, trims:4, painting:5, environment:6, effect:7, mob_effect:8, gui:9, map:10, colormap:11, models:12, misc:13, font:14, other:15 };
-  let state = { query:'', group:'全部', ns:'全部', cat:'全部', fav:false, sort:'name', selected:null };
+  let state = { query:'', group:'全部', ns:'全部', cat:'全部', fav:false, sort:'name', selected:null, page:0, pageSize:120 };
+let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 页 */
 
   function ensureWorkspace(){
     let w = WS.find(x => x.assetLibrary);
@@ -128,6 +129,7 @@ const PWAssets = (() => {
               <span id="asCount" class="as-count"></span>
             </div>
             <div class="as-grid" id="asGrid"></div>
+    <div class="as-pager" id="asPager" hidden></div>
           </main>
           <aside class="as-detail" id="asDetail">
             <div class="as-detail-empty">选一张素材查看详情<br><span>可直接设为编辑器参考图</span></div>
@@ -186,6 +188,19 @@ const PWAssets = (() => {
     q('#asGroups').addEventListener('click', e => {
       const b = e.target.closest('[data-group]'); if(!b) return;
       state.group = b.dataset.group; render(pane);
+    });
+    q('#asPager').addEventListener('click', e => {
+      const b = e.target.closest('[data-page]'); if(!b || b.disabled) return;
+      state.page = Math.max(0, state.page + (+b.dataset.page || 0));
+      render(pane);
+      q('#asGrid').scrollTop = 0;
+      try{ pane.querySelector('#asGrid').scrollIntoView({ block:'start' }); }catch(_){}
+    });
+    q('#asPager').addEventListener('change', e => {
+      if(e.target.id !== 'asPageSize') return;
+      state.pageSize = Math.max(30, +e.target.value || 120);
+      state.page = 0;
+      render(pane);
     });
     q('#asGrid').addEventListener('click', e => {
       const c = e.target.closest('[data-asset]'); if(!c) return;
@@ -253,7 +268,16 @@ const PWAssets = (() => {
       catSel.innerHTML='<option value="全部">全部</option>'+cs.map(c=>`<option value="${esc(c)}">${esc(CAT_LABEL[c]||c)}</option>`).join('');
       catSel.value = cs.includes(old)||old==='全部'?old:'全部'; state.cat=catSel.value;
     }
+    const fp = [state.query, state.group, state.ns, state.cat, state.sort, state.fav].join('|');
+    if(fp !== lastFilterFP){ lastFilterFP = fp; state.page = 0; }
     const list=filtered(cards);
+    /* 素材库动辄几千张，一次全塞进 DOM 会明显卡顿：分页 + 图片懒加载 */
+    const PAGE_SIZE = +(state.pageSize || 120);
+    const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+    if(state.page >= totalPages) state.page = totalPages - 1;
+    if(state.page < 0) state.page = 0;
+    const pageStart = state.page * PAGE_SIZE;
+    const pageList = list.slice(pageStart, pageStart + PAGE_SIZE);
     const grid=pane.querySelector('#asGrid');
     const count=pane.querySelector('#asCount');
     if(count) count.textContent=cards.length ? `${list.length} / ${cards.length}` : '';
@@ -261,7 +285,7 @@ const PWAssets = (() => {
       if(!list.length){
         grid.innerHTML = `<div class="as-empty"><b>素材库还是空的</b><span>拖入 PNG、vanilla / mod 的 jar，或资源包 ZIP。<br>导入后可以查看、收藏，或在编辑器里作为参考图。</span></div>`;
       }else{
-        grid.innerHTML=list.map(x=>{
+        grid.innerHTML=pageList.map(x=>{
           const c=x.card, r=c.ref;
           const anim=r.mcmeta?'<i class="as-badge anim">动画</i>':'';
           const fav=r.favorite?'<i class="as-badge fav">★</i>':'';
@@ -274,6 +298,21 @@ const PWAssets = (() => {
         }).join('');
       }
     }
+    const pager = pane.querySelector('#asPager');
+    if(pager){
+      if(totalPages <= 1){ pager.hidden = true; pager.innerHTML = ''; }
+      else{
+        pager.hidden = false;
+        pager.innerHTML =
+          '<button type="button" class="btn sm" data-page="-1"' + (state.page <= 0 ? ' disabled' : '') + '>上一页</button>' +
+          '<span class="as-pager-info">第 <b>' + (state.page + 1) + '</b> / ' + totalPages + ' 页 · 共 ' + list.length + ' 张</span>' +
+          '<button type="button" class="btn sm" data-page="1"' + (state.page >= totalPages - 1 ? ' disabled' : '') + '>下一页</button>' +
+          '<select class="sel sm" id="asPageSize" title="每页数量">' +
+            [60, 120, 240, 480].map(n => '<option value="' + n + '"' + (n === PAGE_SIZE ? ' selected' : '') + '>' + n + ' / 页</option>').join('') +
+          '</select>';
+      }
+    }
+
     renderDetail(pane);
     paintIcons(page);
   }
