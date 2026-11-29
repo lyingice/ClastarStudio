@@ -52,4 +52,14 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" dist-release/*-android.apk --clobber
+        run: |
+          # Desktop workflow 也是 tag 触发的，它才创建 release；这里最多等 20 分钟
+          for i in $(seq 1 40); do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" dist-release/*-android.apk --clobber
+              echo "APK uploaded"; exit 0
+            fi
+            echo "release not ready yet (attempt $i), waiting 30s"
+            sleep 30
+          done
+          echo "release never appeared"; exit 1
