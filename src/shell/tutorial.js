@@ -61,6 +61,7 @@ const PWTutorial = (() => {
         },
         {
           title: '绘画工具、镜像、画布裁剪与旋转',
+    demo: ['pixel-perfect', 'line-snap'],
           badge: '核心绘制',
           summary: '支持全套像素画笔、几何工具、镜像对称绘画以及画布无损调整。',
           steps: [
@@ -99,6 +100,7 @@ const PWTutorial = (() => {
       cards: [
         {
           title: '创建、增删帧与洋葱皮参考',
+    demo: 'onion-skin',
           badge: '帧动画',
           action: { id: 'new_content', label: '新建动画' },
           summary: '动画本质上是纵向拼接的多帧像素图条，默认 16 帧（16×256），可在编辑器内随时增删或调整帧数。',
@@ -114,6 +116,7 @@ const PWTutorial = (() => {
         },
         {
           title: '.mcmeta 帧率、插帧预览与一键特效面板',
+    demo: 'gradient',
           badge: '动效与导出',
           summary: '可直接配置 Minecraft 的 frametime 与 interpolate（帧间平滑过渡），并利用内置扩展面板快速做发光/渐变。',
           steps: [
@@ -161,6 +164,7 @@ const PWTutorial = (() => {
       cards: [
         {
           title: '色彩拓展：色阶推演与调色板管理',
+    demo: 'dither',
           badge: '配色辅助',
           action: { id: 'color', label: '打开色彩拓展' },
           summary: '根据主色自动推导高光偏暖/阴影偏冷的像素色阶，提供材质球预览与自定义色卡保存。',
@@ -618,7 +622,21 @@ const PWTutorial = (() => {
     return hay.includes(q);
   }
 
+  /* 教程示例图：卡片带 demo（字符串或数组）时，用离屏 Canvas 现画一张插图。
+     PWTutorialRender 没加载（或某张图画不出来）就静默跳过，不影响教程正文。 */
+  function cardDemoHTML(demo){
+    if(!demo) return '';
+    if(typeof PWTutorialRender === 'undefined' || !PWTutorialRender || typeof PWTutorialRender.render !== 'function') return '';
+    const kinds = Array.isArray(demo) ? demo : [demo];
+    return kinds.map(k => {
+      const src = PWTutorialRender.render(k);
+      if(!src) return '';
+      return '<img class="tut-demo" src="' + src + '" alt="' + esc(k + ' 效果示例') + '" loading="lazy" decoding="async" draggable="false">';
+    }).join('');
+  }
+
   function renderCardHTML(card, idx){
+    const demoHtml = cardDemoHTML(card.demo);
     const keysHtml = (card.keys && card.keys.length)
       ? '<div class="tut-keys">' + card.keys.map(k => '<span class="tut-keypill"><kbd>' + esc(k[0]) + '</kbd><span>' + esc(k[1]) + '</span></span>').join('') + '</div>'
       : '';
@@ -634,7 +652,7 @@ const PWTutorial = (() => {
       actHtml + '</div>' +
       '<div class="tut-card-bd"><div class="tut-summary">' + card.summary + '</div>' +
       '<ol class="tut-steps">' + (card.steps || []).map(s => '<li>' + s + '</li>').join('') + '</ol>' +
-      keysHtml + tipHtml + '</div></article>';
+      demoHtml + keysHtml + tipHtml + '</div></article>';
   }
 
   function renderManual(){

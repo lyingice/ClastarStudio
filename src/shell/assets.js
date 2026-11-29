@@ -616,11 +616,23 @@ const PWAssets = (() => {
         }catch(_){}
         const name = item.name || path.split('/').pop().replace(/\.png$/i, '');
         const catSlug = item.category || cls.category || 'block';
+        /* 有 .mcmeta 就按它的 width/height/frames 认动画，别只看「高是宽的整数倍」 */
+        const am = (item.mcmeta && item.mcmeta.animation) || null;
+        const tw = (am && +am.width > 0) ? Math.floor(+am.width) : width;
+        const th = (am && +am.height > 0) ? Math.floor(+am.height) : (am ? width : height);
+        let frames = 1;
+        if(am){
+          if(Array.isArray(am.frames) && am.frames.length) frames = am.frames.length;
+          else if(th > 0 && height > th) frames = Math.max(1, Math.floor(height / th));
+        }else if(width > 0 && height > width && height % width === 0){
+          frames = Math.round(height / width);
+        }
         const card = {
           id:'a' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),
           name,
-          meta:`${width}×${height} · ${ns} · ${CAT_LABEL[catSlug] || catSlug}`,
-          badge:'素材',
+          meta:`${width}×${height} · ${ns} · ${CAT_LABEL[catSlug] || catSlug}` + (frames > 1 ? ' · ' + frames + ' 帧' : ''),
+          badge: frames > 1 ? '动画' : '素材',
+          anim: frames > 1,
           type:'item',
           thumb, full,
           ref:{
@@ -629,6 +641,8 @@ const PWAssets = (() => {
             addedAt:Date.now(), favorite:false, mcmeta:item.mcmeta || null
           }
         };
+        if(frames > 1) card.texSize = { w:tw, h:th, frames };
+        if(item.mcmeta) card.mcmeta = item.mcmeta;
         addCard(w, cls.group || '模组', card);
         added++;
       }catch(_){ failed++; }

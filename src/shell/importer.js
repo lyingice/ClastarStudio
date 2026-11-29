@@ -211,8 +211,20 @@ const PWImport = (() => {
       }
       const cls = classify(info.path);
       const meta = info.meta;
-      const frames = info.h > info.w ? Math.round(info.h / info.w) : 1;
-      const isAnim = !!(meta && meta.animation) || frames > 1;
+      /* .mcmeta 才是动画的真源：优先用 animation.width/height 切帧（不要求竖直条带），
+         其次看 animation.frames 数组长度，最后才退回「高是宽的整数倍」的老推断 */
+      const animMeta = (meta && typeof meta === 'object' && meta.animation) ? meta.animation : null;
+      const tw = (animMeta && +animMeta.width > 0) ? Math.floor(+animMeta.width) : info.w;
+      const th = (animMeta && +animMeta.height > 0) ? Math.floor(+animMeta.height) : (animMeta ? info.w : info.h);
+      let frames = 1;
+      if(animMeta){
+        if(Array.isArray(animMeta.frames) && animMeta.frames.length) frames = animMeta.frames.length;
+        else if(th > 0 && info.h > th) frames = Math.max(1, Math.floor(info.h / th));
+        else frames = 1;
+      }else if(info.w > 0 && info.h > info.w && info.h % info.w === 0){
+        frames = Math.round(info.h / info.w);
+      }
+      const isAnim = !!(animMeta && frames > 1) || frames > 1;
       const card = {
         id:'i' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),
         name:info.path.split('/').pop().replace(/\.png$/i, ''),
@@ -225,6 +237,7 @@ const PWImport = (() => {
         packPath:info.path,
         packNs:cls.ns
       };
+      if(frames > 1) card.texSize = { w:tw, h:th, frames };
       if(meta && typeof meta === 'object') card.mcmeta = meta;
       if(cls.kind === 'equipment') card.badge = cls.badge;
       placeCard(ws, card, cls.cat, cls.sub);

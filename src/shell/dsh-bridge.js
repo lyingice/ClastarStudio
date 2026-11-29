@@ -343,7 +343,7 @@ const PWBridge = (() => {
 
     const index = {
       schema: BRIDGE_SCHEMA,
-      appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '1.0.0',
+      appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '1.0.1',
       generatedAt: new Date().toISOString(),
       namespace: ns,
       activeWorkspaceId: activeWs ? activeWs.id : null,

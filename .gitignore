@@ -32,6 +32,9 @@ Thumbs.db
 /desktop/dist/
 /desktop/target/
 
+# Decoded embedded editor work copies
+/tools/.decoded/
+
 # Android build artifacts
 /android/.gradle/
 /android/build/

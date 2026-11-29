@@ -123,3 +123,10 @@
   .tut-wel-grid{grid-template-columns:1fr}
   .pw-tour-card{right:10px;bottom:62px}
 }
+
+/* 教程示例图（PWTutorialRender 现画的对比图）：像素风不糊、贴齐卡片左缘 */
+.tut-demo{display:block;max-width:100%;margin:10px 0;border:2px solid #101010;image-rendering:pixelated}
+/* 卡片正文是 flex 列布局，img 默认会被拉满整行（890px 高图），这里退回自己的像素尺寸：
+   128×64 的画布按 2 倍整数放大显示，窄屏仍受 max-width 限制。
+   需要更大可自行改 width（64→1x / 192→3x 都是整数倍，像素才均匀）。 */
+.tut-card-bd .tut-demo{align-self:flex-start;width:256px;height:auto}

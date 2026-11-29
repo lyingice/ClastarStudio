@@ -58,6 +58,7 @@
     "./src/shell/agent-ui.js",
     "./src/shell/dsh-bridge.js",
     "./src/shell/tutorial.js",
+    "./src/shell/tutorial-render.js",
     "./src/shell/sidebar.js",
     "./src/shell/init.js",
     "./plugin.json",
