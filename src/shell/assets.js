@@ -180,7 +180,13 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       e.target.value = '';
       if(files.length) await importLoose(files);
     };
-    q('#asSearch').addEventListener('input', e => { state.query = e.target.value; render(pane); });
+    /* 搜索防抖：4770 张时每敲一个字都全量过滤 + 重排会很卡 */
+    let searchTimer = 0;
+    q('#asSearch').addEventListener('input', e => {
+      state.query = e.target.value;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => render(pane), 140);
+    });
     q('#asFav').addEventListener('change', e => { state.fav = e.target.checked; render(pane); });
     q('#asNs').addEventListener('change', e => { state.ns = e.target.value; render(pane); });
     q('#asCat').addEventListener('change', e => { state.cat = e.target.value; render(pane); });
@@ -316,16 +322,23 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     renderDetail(pane);
     paintIcons(page);
   }
+  /* 搜索用的拼接串按卡片缓存，避免每次过滤都重新拼接 + toLowerCase */
+  function searchBlob(c, r){
+    if(c.__q == null){
+      c.__q = (c.name + ' ' + (r.path||'') + ' ' + (r.namespace||'') + ' ' + (CAT_LABEL[r.category]||r.category||'')).toLowerCase();
+    }
+    return c.__q;
+  }
   function filtered(cards){
     const q=state.query.trim().toLowerCase();
-    return cards.map(x=>x).filter(x=>{
+    return cards.filter(x=>{
       const c=x.card, r=c.ref;
       if(state.group==='收藏' && !r.favorite) return false;
       if(state.group!=='全部' && state.group!=='收藏' && groupOf(r)!==state.group) return false;
       if(state.ns!=='全部' && (r.namespace||'local')!==state.ns) return false;
       if(state.cat!=='全部' && (r.category||'other')!==state.cat) return false;
       if(state.fav && !r.favorite) return false;
-      if(q && !(c.name+' '+(r.path||'')+' '+(r.namespace||'')+' '+(CAT_LABEL[r.category]||r.category||'')).toLowerCase().includes(q)) return false;
+      if(q && searchBlob(c, r).indexOf(q) < 0) return false;
       return true;
     }).sort((a,b)=>{
       if(state.sort==='recent') return (b.card.ref.addedAt||0)-(a.card.ref.addedAt||0);
