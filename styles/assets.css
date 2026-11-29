@@ -114,3 +114,10 @@
 .as-pager-info{font-size:11.5px;color:#9a9a9a;letter-spacing:.3px}
 .as-pager-info b{color:#e8e8e8;font-weight:600}
 .as-pager .sel.sm{height:26px;font-size:11.5px;padding:0 6px}
+/* 分页条吸附在视口底部，翻页不用滚到最下面 */
+.as-pager{position:sticky;bottom:0;z-index:6;margin-top:6px;
+  background:linear-gradient(180deg,rgba(35,35,35,.92),rgba(26,26,26,.98));
+  border-top:2px solid #101010;box-shadow:0 -8px 20px #0007;
+  padding:9px 6px calc(9px + env(safe-area-inset-bottom))}
+/* 给吸底分页条让出空间，滚到底时最后一行不会被盖住 */
+.as-page .as-grid,.as-main .as-grid{padding-bottom:72px}
