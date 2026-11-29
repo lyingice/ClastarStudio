@@ -311,7 +311,8 @@ const PWTutorial = (() => {
             '把「默认命名空间」改成你的真实英文 Mod ID（如 <code>mymod</code>，避免中文工作区名被清洗成数字），选择索引范围后点绿色 <b>同步到 DSH 索引</b>（写入 <code>~/.clastar-studio/dsh-bridge/</code>）。',
             '切换到 <b>DSH（DeepSeek Harness）</b> 右侧栏的 <b>「像素工坊」</b> 标签页，即可看到像素缩略图与 <code>clastar:&lt;类型&gt;:&lt;命名空间&gt;:&lt;名称&gt;</code> 句柄。',
             '点击 <b>插入</b> 把 <code>[clastar:...]</code> 放入对话，告诉 DSH「把该资产接入我的模组并复制到 <code>src/main/resources</code>」，AI 会通过 <code>clastar_list_assets / clastar_get_asset / clastar_copy_asset_to_mod_dir</code> 精准读取并落盘真实文件。',
-            '如需接入 Cursor / Claude Desktop 等其他支持 MCP 的客户端，在像素工坊桥接弹窗点击 <b>复制 MCP 配置</b>（运行 <code>tools/clastar_mcp.py</code>）即可。'
+            '如需接入 Cursor / Claude Desktop 等其他支持 MCP 的客户端，在像素工坊桥接弹窗点击 <b>复制 MCP 配置</b>（运行 <code>tools/clastar_mcp.py</code>）即可。',
+            '如果客户端报「找不到 <code>tools/clastar_mcp.py</code>」，说明它的工作目录不是像素工坊根目录：把配置里的 <code>args</code> 换成该脚本的<b>绝对路径</b>，并确认 <code>CLASTAR_DSH_BRIDGE_DIR</code> 与实际写入的桥接目录一致（Windows 上是 <code>%USERPROFILE%\.clastar-studio\dsh-bridge</code>）。'
           ]
         }
       ]
