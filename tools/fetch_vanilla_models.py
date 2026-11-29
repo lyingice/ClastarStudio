@@ -16,8 +16,9 @@ OUT = ROOT / 'tools' / '.mcmodels' / 'assets' / 'minecraft'
 CATALOG = ROOT / 'local' / 'vanilla' / 'catalog.json'
 BASES = [
     'https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.20.1/assets/minecraft/',
-    'https://raw.githubusercontent.com/InventivetalentDev/minecraft-assets/1.20.1/assets/minecraft/',
 ]
+TIMEOUT = 12
+WORKERS = 40
 
 lock = threading.Lock()
 stats = {'ok': 0, 'fail': 0, 'skip': 0}
@@ -37,7 +38,7 @@ def fetch(rel):
     for base in BASES:
         try:
             req = urllib.request.Request(base + rel, headers={'User-Agent': 'clastar-build/1.0'})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 data = r.read()
             if len(data) > 2:
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -60,7 +61,7 @@ def main():
         if i.get('category') == 'block' and i.get('name')
     })
     print('block names:', len(names))
-    with ThreadPoolExecutor(max_workers=24) as ex:
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         list(ex.map(lambda n: fetch('blockstates/%s.json' % n), names))
 
     models = set()
@@ -92,7 +93,7 @@ def main():
     rounds = 0
     while frontier and rounds < 6:
         rounds += 1
-        with ThreadPoolExecutor(max_workers=24) as ex:
+        with ThreadPoolExecutor(max_workers=WORKERS) as ex:
             list(ex.map(lambda m: fetch('models/%s.json' % m), frontier))
         nxt = set()
         for m in frontier:
