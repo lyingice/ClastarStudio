@@ -124,6 +124,7 @@
       <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column">
         <div class="grid-tools" style="margin-bottom:7px">
           <input class="search" id="search" placeholder="搜索方块名称 / ID…" autocomplete="off">
+          <button class="chip" id="btnRender2D" title="用原版物品图标（2D 纹理）代替 3D 方块预览">2D 图标</button>
           <button class="chip" id="pickVisible">全选可见</button>
           <button class="chip" id="pickNone">取消可见</button>
           <span class="count" id="gridCount">0</span>
@@ -466,8 +467,11 @@
   }
   function render3D(it, size){
     var md = MODELS[it.model] || MODELS.cube_all;
+    /* 只有体积型方块需要"透出内壁"；薄板类（门/活板门/玻璃板/台阶/地毯/雪/按钮）
+       双面渲染会让正反面在等距视角下重叠成"多层"，反而失真 */
+    var CUBE_LIKE = { cube_all:1, cube_bottom_top:1, cube_column:1, leaves:1 };
     var seeThrough = false;
-    if(md.els){
+    if(md.els && CUBE_LIKE[it.model]){
       for(var sk in (it.texImgs || {})){
         if(textureAlpha(it.texImgs[sk]) > 0.06){ seeThrough = true; break; }
       }
@@ -511,8 +515,8 @@
     });
     var ccx = (mn[0] + mx[0]) / 2, ccy = (mn[1] + mx[1]) / 2, ccz = (mn[2] + mx[2]) / 2;
     var radius = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 2 || 8;
-    var pad = Math.max(2, Math.round(size * 0.05));
-    var scale = (size - pad * 2) / (2 * radius * 0.9);
+    var pad = Math.max(2, Math.round(size * 0.06));
+    var scale = (size - pad * 2) / (2 * radius * 0.92);
     function view(p){
       var x = p[0] - ccx, y = p[1] - ccy, z = p[2] - ccz;
       var X = x * cy + z * sy, Z = -x * sy + z * cy;
@@ -590,6 +594,40 @@
   var thumbQueue = [];
   var thumbRunning = false;
 
+  /* ---------- 多模态预览：2D 原版图标 / 3D 方块 ---------- */
+  var RENDER_LS = 'pwBlockLib_render2d_v1';
+  var render2d = false;
+  try{ render2d = localStorage.getItem(RENDER_LS) === '1'; }catch(_){}
+
+  function primaryTex(it){
+    var m = it.texImgs || {};
+    return m.all || m.main || m.side || m.top || m.front || m.bottom || m.end || m.cross || m.pane || null;
+  }
+  function render2D(it, size){
+    var t = primaryTex(it);
+    if(!t) return '';
+    var cv = document.createElement('canvas');
+    cv.width = cv.height = size;
+    var g = cv.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.clearRect(0, 0, size, size);
+    var pad = Math.round(size * 0.1), d = size - pad * 2;
+    g.drawImage(t, pad, pad, d, d);
+    return cv.toDataURL('image/png');
+  }
+  function want2D(it){ return it.render2d === true || (it.render2d !== false && render2d); }
+  function applyRenderBtn(){
+    var b = q('#btnRender2D');
+    if(!b) return;
+    b.classList.toggle('on', render2d);
+    b.textContent = render2d ? '2D 图标 ✓' : '2D 图标';
+  }
+  function refreshThumbs(){
+    items.forEach(function(it){ it.thumb3d = null; });
+    renderGrid();
+    applyRenderBtn();
+  }
+
   function queueThumbs(list){
     list.forEach(function(it){
       if(!it.thumb3d && it.texImgs && thumbQueue.indexOf(it) < 0) thumbQueue.push(it);
@@ -605,7 +643,7 @@
         var it = thumbQueue.shift();
         if(it.thumb3d || !it.texImgs) continue;
         try{
-          var url = render3D(it, 96);
+          var url = want2D(it) ? render2D(it, 96) : render3D(it, 96);
           if(url && url.length > 260){
             it.thumb3d = url;
             var el = q('#grid [data-slot="' + cssEsc(it.id) + '"]');
@@ -1019,6 +1057,26 @@
     if(it) showTip(it, e.clientX, e.clientY);
   });
   q('#grid').addEventListener('mouseleave', hideTip);
+  q('#btnRender2D').addEventListener('click', function(){
+    render2d = !render2d;
+    try{ localStorage.setItem(RENDER_LS, render2d ? '1' : '0'); }catch(_){}
+    refreshThumbs();
+  });
+  /* 双击单个卡片 = 只切换这一张的 2D / 3D（多模态可改） */
+  q('#grid').addEventListener('dblclick', function(e){
+    var slot = e.target && e.target.closest ? e.target.closest('.slot') : null;
+    if(!slot) return;
+    var id = slot.getAttribute('data-slot');
+    var it = null;
+    for(var i = 0; i < items.length; i++){ if(items[i].id === id){ it = items[i]; break; } }
+    if(!it) return;
+    it.render2d = !want2D(it);
+    it.thumb3d = null;
+    renderGrid();
+    toast((it.render2d ? '改用 2D 图标：' : '改用 3D 模型：') + it.name);
+  });
+  applyRenderBtn();
+
   q('#pickVisible').addEventListener('click', function(){
     var list = filtered();
     list.forEach(function(it){ selected.add(it.id); });
