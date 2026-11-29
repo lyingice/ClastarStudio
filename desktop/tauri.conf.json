@@ -1,6 +1,6 @@
 {
   "productName": "像素工坊",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "identifier": "com.clastar.pixelworkshop",
   "build": {
     "frontendDist": "dist",
