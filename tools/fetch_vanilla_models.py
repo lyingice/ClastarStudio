@@ -17,8 +17,9 @@ CATALOG = ROOT / 'local' / 'vanilla' / 'catalog.json'
 BASES = [
     'https://cdn.jsdelivr.net/gh/InventivetalentDev/minecraft-assets@1.20.1/assets/minecraft/',
 ]
-TIMEOUT = 12
-WORKERS = 40
+TIMEOUT = 15
+WORKERS = 8
+RETRIES = 3
 
 lock = threading.Lock()
 stats = {'ok': 0, 'fail': 0, 'skip': 0}
@@ -35,19 +36,22 @@ def fetch(rel):
         with lock:
             stats['skip'] += 1
         return True
-    for base in BASES:
-        try:
-            req = urllib.request.Request(base + rel, headers={'User-Agent': 'clastar-build/1.0'})
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                data = r.read()
-            if len(data) > 2:
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(data)
-                with lock:
-                    stats['ok'] += 1
-                return True
-        except Exception:
-            continue
+    import time
+    for attempt in range(RETRIES):
+        for base in BASES:
+            try:
+                req = urllib.request.Request(base + rel, headers={'User-Agent': 'clastar-build/1.0'})
+                with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                    data = r.read()
+                if len(data) > 2:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(data)
+                    with lock:
+                        stats['ok'] += 1
+                    return True
+            except Exception:
+                continue
+        time.sleep(0.6 * (attempt + 1))
     with lock:
         stats['fail'] += 1
         failed.append(rel)

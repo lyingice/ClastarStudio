@@ -214,6 +214,21 @@ const PWPack = (() => {
           });
           report.push({name:c.name, paths});
         }
+        /* 自定义模型（block.custom）：模型与 blockstate 一并导出。
+           只导贴图的话，进游戏形状还是原版方块 —— 这是 custom 之前的空钩子所在。 */
+        const custom = c.block && c.block.custom;
+        if(custom && Array.isArray(custom.elements) && custom.elements.length){
+          const model = { credit: 'Clastar Studio' };
+          if(custom.parent) model.parent = String(custom.parent);
+          model.textures = Object.assign({}, custom.textures || {});
+          if(!model.parent) model.elements = custom.elements;
+          const modelPath = 'assets/' + ns + '/models/block/' + name + '.json';
+          addFile(files, modelPath, PWArchive.strBytes(JSON.stringify(model, null, 2)), used);
+          const statePath = 'assets/' + ns + '/blockstates/' + name + '.json';
+          const stateJson = { variants: { '': { model: ns + ':block/' + name } } };
+          addFile(files, statePath, PWArchive.strBytes(JSON.stringify(stateJson, null, 2)), used);
+          report.push({ name: c.name, paths: [modelPath, statePath] });
+        }
         continue;
       }
 
