@@ -239,8 +239,11 @@ const PWPlugins = (() => {
     newTab('plugin', tabTitle, { pluginId, toolId, cardId });
   }
 
-  function injectCSP(html){
-    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; media-src data: blob:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; connect-src \'none\'; form-action \'none\'; base-uri \'none\';">';
+  function injectCSP(html, perms){
+    /* 只有显式声明 network 权限的插件才放宽 connect-src，默认仍然完全断网 */
+    const allowNet = Array.isArray(perms) && perms.indexOf('network') >= 0;
+    const connect = allowNet ? "connect-src * data: blob:" : "connect-src 'none'";
+    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob: https:; media-src data: blob: https:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; ' + connect + '; form-action \'none\'; base-uri \'none\';">';
     html = String(html || '');
     if(/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, m => m + csp);
     return csp + html;
@@ -287,7 +290,7 @@ const PWPlugins = (() => {
     fr.className = 'plugin-frame';
     fr.setAttribute('sandbox', 'allow-scripts allow-downloads');
     fr.setAttribute('title', p.manifest.name);
-    fr.srcdoc = injectCSP(p.html);
+    fr.srcdoc = injectCSP(p.html, (p.manifest && p.manifest.permissions) || []);
     pane.appendChild(fr);
     host.appendChild(pane);
     t._pane = pane; t._frame = fr; t._pluginFrame = fr;
