@@ -1,0 +1,9 @@
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `py desktop/prepare_dist.py`
+Prepared D:\0CreaterMods\Github\CLAstarStudio\desktop\dist (63 files)
+   Compiling clastar-studio v1.0.0 (D:\0CreaterMods\Github\CLAstarStudio\desktop)
+    Finished `release` profile [optimized] target(s) in 1m 06s
+       Built application at: D:\0CreaterMods\Github\CLAstarStudio\desktop\target\release\clastar-studio.exe
+        Info Patching D:\0CreaterMods\Github\CLAstarStudio\desktop\target\release\clastar-studio.exe with bundle type information: nsis
+        Info Verifying NSIS package
+ Downloading https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip
