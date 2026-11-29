@@ -35,6 +35,9 @@ Thumbs.db
 # Decoded embedded editor work copies
 /tools/.decoded/
 
+# Vanilla model JSON scratch (fetched on demand)
+/tools/.mcmodels/
+
 # Android build artifacts
 /android/.gradle/
 /android/build/
