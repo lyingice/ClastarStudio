@@ -327,6 +327,7 @@
     }catch(_){ return false; }
   }
   async function loadVanillaModels(){
+    if(VANILLA) return;   /* 已经解过就不重复解 1.6MB base64（每次导入都会走到这里） */
     if(decodeInlineModels()) return;
     try{
       var res = await call('net.fetch', { url:'plugins/block-library/models/1.20.1.json', maxBytes: 256 * 1024 * 1024 });
@@ -366,12 +367,22 @@
         if(!fc || !fc.tex) return;
         var k = String(fc.tex).split(':').pop();
         if(!map[k]) return;
+        /* 生物群系染色的灰阶叠加层（目前只有 grass_block_side_overlay）：
+           渲染器没有群系颜色可乘，原样画会把草方块侧面的绿色条盖成灰的，跳过它。 */
+        if(/_overlay$/.test(k)) return;
         faces[dir] = { slot:k, uv: fc.uv || null };
       });
       if(Object.keys(faces).length){ item.faces = faces; els.push(item); }
     });
     if(!els.length) return null;
-    return { model:'v:' + key, map:map, els:els };
+    /* display.gui：原版给方块在 GUI 里的取景（平移/缩放/旋转）。
+       有就带上、渲染时按它变换；没有（当前 mcmm 数据里全部没有）就由 render3D 用 16³ 网格取景兜底。 */
+    var gui = null;
+    try{
+      var dm = VANILLA.block[key];
+      if(dm && dm.display && dm.display.gui) gui = dm.display.gui;
+    }catch(_){}
+    return { model:'v:' + key, map:map, els:els, gui:gui };
   }
 
   var MODELS = {
@@ -465,7 +476,10 @@
     }
     /* ---------- 优先用原版模型数据（数据驱动，形状与游戏一致） ---------- */
     var real = realModelData(name);
-    if(real) return real;
+    /* 玻璃板例外：它是 multipart 方块状态（post + side/noside 四种分片拼出来），
+       而模型数据里一个名字只存了其中一个分片，单独渲染 glass_pane_post 只剩一根立柱。
+       玻璃板继续走下面的模板分支（双十字板），更接近游戏里孤立玻璃板的样子。 */
+    if(real && !/_pane$/.test(name)) return real;
 
     if(S.stage || (CROP_RE.test(name) && main)) return { model:'crop', map:{ crop:S.stage || main } };
     if(CROSS_RE.test(name) && main) return { model:'cross', map:{ cross:main } };
@@ -530,6 +544,100 @@
     var x = p[0] - ox, z = p[2] - oz;
     return [x * c + z * s + ox, p[1], -x * s + z * c + oz];
   }
+  /* ---------- 原版 display.gui / element.rotation 支持 ---------- */
+  /* 元素旋转（模型里 "rot": {origin, axis, angle, rescale}）：绕 origin 沿 axis 转 angle 度。
+     rescale 为真时先沿轴按 1/cos 拉回，这是原版 ModelRotation 的语义（锁链、拉杆、墙上的火把都靠它）。 */
+  function rotateElementPoint(p, rot){
+    if(!rot || !rot.angle) return p;
+    var o = rot.origin || [8, 8, 8];
+    var axis = rot.axis || 'y';
+    var a = rot.angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    var x = p[0] - o[0], y = p[1] - o[1], z = p[2] - o[2];
+    if(rot.rescale){
+      var k = 1 / Math.max(1e-3, Math.abs(c));
+      if(axis === 'x') x *= k; else if(axis === 'y') y *= k; else z *= k;
+    }
+    var nx = x, ny = y, nz = z;
+    if(axis === 'x'){ ny = y * c - z * s; nz = y * s + z * c; }
+    else if(axis === 'z'){ nx = x * c - y * s; ny = x * s + y * c; }
+    else { nx = x * c + z * s; nz = -x * s + z * c; }
+    return [nx + o[0], ny + o[1], nz + o[2]];
+  }
+  /* 3x3 矩阵小工具（只给 display.gui 用，避免引入矩阵库） */
+  function m3apply(m, v){
+    return [m[0]*v[0] + m[1]*v[1] + m[2]*v[2],
+            m[3]*v[0] + m[4]*v[1] + m[5]*v[2],
+            m[6]*v[0] + m[7]*v[1] + m[8]*v[2]];
+  }
+  function m3mul(a, b){
+    var o = [];
+    for(var r = 0; r < 3; r++){
+      for(var c = 0; c < 3; c++){
+        o[r * 3 + c] = a[r*3] * b[c] + a[r*3+1] * b[3+c] + a[r*3+2] * b[6+c];
+      }
+    }
+    return o;
+  }
+  function m3transpose(m){ return [m[0],m[3],m[6], m[1],m[4],m[7], m[2],m[5],m[8]]; }
+  /* 欧拉角 XYZ（度）→ 矩阵，顺序与 THREE 的 Euler 'XYZ' 一致 */
+  function m3eulerXYZ(deg){
+    var rx = deg[0] * Math.PI / 180, ry = deg[1] * Math.PI / 180, rz = deg[2] * Math.PI / 180;
+    var cx = Math.cos(rx), sx = Math.sin(rx);
+    var cy2 = Math.cos(ry), sy2 = Math.sin(ry);
+    var cz = Math.cos(rz), sz = Math.sin(rz);
+    var X = [1,0,0, 0,cx,-sx, 0,sx,cx];
+    var Y = [cy2,0,sy2, 0,1,0, -sy2,0,cy2];
+    var Z = [cz,-sz,0, sz,cz,0, 0,0,1];
+    return m3mul(m3mul(X, Y), Z);
+  }
+  function axisAngleMatrix(axis, deg){
+    var len = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+    var x = axis[0] / len, y = axis[1] / len, z = axis[2] / len;
+    var a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+    return [t*x*x+c, t*x*y-s*z, t*x*z+s*y,
+            t*x*y+s*z, t*y*y+c, t*y*z-s*x,
+            t*x*z-s*y, t*y*z+s*x, t*z*z+c];
+  }
+  function rightRotationMatrix(rr){
+    if(Object.prototype.toString.call(rr) === '[object Array]' && rr.length === 4){
+      var qx = +rr[0], qy = +rr[1], qz = +rr[2], qw = +rr[3];
+      var n = Math.hypot(qx, qy, qz, qw) || 1;
+      qx /= n; qy /= n; qz /= n; qw /= n;
+      return [1-2*(qy*qy+qz*qz), 2*(qx*qy-qz*qw), 2*(qx*qz+qy*qw),
+              2*(qx*qy+qz*qw), 1-2*(qx*qx+qz*qz), 2*(qy*qz-qx*qw),
+              2*(qx*qz-qy*qw), 2*(qy*qz+qx*qw), 1-2*(qx*qx+qy*qy)];
+    }
+    if(rr && rr.angle != null && rr.axis){
+      var ax = rr.axis;
+      if(typeof ax === 'string') ax = ({ x:[1,0,0], y:[0,1,0], z:[0,0,1] })[ax] || [0,1,0];
+      return axisAngleMatrix(ax, +rr.angle);
+    }
+    return [1,0,0, 0,1,0, 0,0,1];
+  }
+  /* 原版默认 GUI 取景旋转就是 30°/225°（BlockModel 里的默认值），而 render3D 的等距相机
+     本身已经在做这件事。所以 display.gui.rotation 只叠"相对默认"的差值：
+     默认模型（现在全部如此）取景与以前完全一致，显式写死的取景也能正确生效。 */
+  var GUI_CAM_ROT = [30, 225, 0];
+  function guiRotationMatrix(gui){
+    if(gui.__m3) return gui.__m3;
+    var m = [1,0,0, 0,1,0, 0,0,1];
+    if(gui.rotation && gui.rotation.length === 3){
+      m = m3mul(m3transpose(m3eulerXYZ(GUI_CAM_ROT)), m3eulerXYZ(gui.rotation));
+    }
+    if(gui.right_rotation) m = m3mul(m, rightRotationMatrix(gui.right_rotation));
+    gui.__m3 = m;
+    return m;
+  }
+  /* display.gui 作用于以方块中心 (8,8,8) 为轴心的模型：S → right_rotation → rotation → 平移。
+     与 BuilderMCP/src/model-preview.js 的 guiTransform 同构；translation 以"方块"为单位（1 格 = 16 模型单位）。 */
+  function applyGuiTransform(gui, p){
+    var m = guiRotationMatrix(gui);
+    var sc = (gui.scale && gui.scale.length === 3) ? gui.scale : [1,1,1];
+    var tr = (gui.translation && gui.translation.length === 3) ? gui.translation : [0,0,0];
+    var v = [(p[0] - 8) * sc[0], (p[1] - 8) * sc[1], (p[2] - 8) * sc[2]];
+    v = m3apply(m, v);
+    return [v[0] + 8 + tr[0] * 16, v[1] + 8 + tr[1] * 16, v[2] + 8 + tr[2] * 16];
+  }
   function textureAlpha(im){
     if(im.__alpha !== undefined) return im.__alpha;
     var n = 20;
@@ -569,11 +677,18 @@
         if(!f || !f.slot) return;
         var tex = it.texImgs && it.texImgs[f.slot];
         if(!tex) return;
+        /* inflate：原版会把元素整体外扩若干像素（数据里有就尊重它） */
+        var inf = +el.inflate || 0;
+        var x0 = el.from[0] - inf, y0 = el.from[1] - inf, z0 = el.from[2] - inf;
+        var x1 = el.to[0] + inf, y1 = el.to[1] + inf, z1 = el.to[2] + inf;
         var pts = BOX_FACES[dir].map(function(v){
-          return [el.from[0] + (el.to[0] - el.from[0]) * v[0],
-                  el.from[1] + (el.to[1] - el.from[1]) * v[1],
-                  el.from[2] + (el.to[2] - el.from[2]) * v[2]];
+          return [x0 + (x1 - x0) * v[0],
+                  y0 + (y1 - y0) * v[1],
+                  z0 + (z1 - z0) * v[2]];
         });
+        /* 元素自身的旋转（锁链的 45°、拉杆的 45°、墙火把的 22.5°…）以前完全没实现，
+           所以锁链被画成两张零厚度的平面、拉杆永远是竖直的 */
+        if(el.rot) pts = pts.map(function(p){ return rotateElementPoint(p, el.rot); });
         faces.push({ pts:pts, tex:tex, dbl:faceAlpha(tex) > 0.02, slot:f.slot, uv:f.uv });
       });
     });
@@ -585,6 +700,26 @@
       });
       faces.push({ pts:pts, tex:tex, dbl:true, slot:pl.slot });
     });
+    /* display.gui：模型自带 GUI 取景时按它平移/缩放/旋转（数据里有 gui 才走这条路） */
+    if(it.gui){
+      faces.forEach(function(f){
+        f.pts = f.pts.map(function(p){ return applyGuiTransform(it.gui, p); });
+      });
+    }
+    if(!faces.length){
+      /* 兜底：模型一个面都画不出来（贴图缺失/数据不全）时，用第一张拿到的贴图铺满一格。
+         数据可能有洞，但缩略图不该比纯立方体模板还差。 */
+      var anyIm = null;
+      for(var fbSlot in (it.texImgs || {})){
+        if(it.texImgs[fbSlot]){ anyIm = it.texImgs[fbSlot]; break; }
+      }
+      if(anyIm){
+        FACE_ORDER.forEach(function(dir){
+          var pts = BOX_FACES[dir].map(function(v){ return [v[0] * 16, v[1] * 16, v[2] * 16]; });
+          faces.push({ pts:pts, tex:anyIm, dbl:false, slot:'', uv:null });
+        });
+      }
+    }
     if(!faces.length) return cv.toDataURL('image/png');
 
     var cy = Math.cos(YAW * Math.PI / 180), sy = Math.sin(YAW * Math.PI / 180);
@@ -596,9 +731,23 @@
       });
     });
     var ccx = (mn[0] + mx[0]) / 2, ccy = (mn[1] + mx[1]) / 2, ccz = (mn[2] + mx[2]) / 2;
-    var radius = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 2 || 8;
+    /* display.gui 里的"格子"就是方块格本身：模型自带 GUI 取景时按方块中心(8,8,8)取景，
+       否则按包围盒居中会把 display.translation 抵消掉（平移进不了画面）。 */
+    if(it.gui){ ccx = 8; ccy = 8; ccz = 8; }
+    /* 取景基准改成 16³ 的方块格，而不是模型自己的紧致包围球。
+       铃铛吊杆只有 2×3×2、按钮 6×2×4、压力板 14×1×14、锁链 3×16×3，
+       按紧致包围球缩放会把它们放大到铺满整格，比例失真、贴图也被拉到颗粒化；
+       按"至少一格"取景后，满方块的方块取景与以前完全一致，小元素保留原本的小比例。 */
+    var spanX = mx[0] - mn[0], spanY = mx[1] - mn[1], spanZ = mx[2] - mn[2];
+    var radius = Math.hypot(Math.max(spanX, 16), Math.max(spanY, 16), Math.max(spanZ, 16)) / 2 || 8;
+    /* 小元素补正：几何远小于一格时给一档克制的放大（最多 2.2 倍，最大约 2/3 格），
+       保证 58px 的格子里还看得清，又不会回退成"撑满画布"。
+       模型自带 display.gui 缩放时以它为准，不再叠加补正。 */
+    var biggest = Math.max(spanX, spanY, spanZ);
+    var boost = 1;
+    if(!it.gui && biggest > 0 && biggest < 13) boost = Math.min(2.2, 12 / biggest);
     var pad = Math.max(2, Math.round(size * 0.06));
-    var scale = (size - pad * 2) / (2 * radius * 0.92);
+    var scale = (size - pad * 2) / (2 * radius * 0.92) * boost;
     function view(p){
       var x = p[0] - ccx, y = p[1] - ccy, z = p[2] - ccz;
       var X = x * cy + z * sy, Z = -x * sy + z * cy;
@@ -770,6 +919,10 @@
       var list = (data.items || []).filter(function(it){ return it && it.category === 'block' && it.path; });
       if(!list.length) throw new Error('清单里没有方块纹理');
       source = { kind:'local', label:data.source || '', mod:'Minecraft ' + (data.version || '原版') };
+      /* 关键顺序：先把原版模型数据解出来，再建方块。
+         以前是先 applyItems 再 loadVanillaModels，此时 VANILLA 还是 null，
+         realModelData 全部返回 null → 所有方块都掉进模板/立方体兜底（bell 就变成了棕色方块）。 */
+      await loadVanillaModels();
       applyItems(list.map(function(it){
         return {
           name: String(it.name || '').replace(/\.png$/i, ''),
@@ -778,8 +931,6 @@
           mcmeta: it.mcmeta || null
         };
       }), source.mod);
-      await loadVanillaModels();
-      if(VANILLA && VANILLA.states) renderGrid();
     }catch(err){
       q('#srcState').textContent = '没有本地原版资源包：请用下方按钮导入 jar / ZIP';
       renderEmpty('没有本地原版资源。可以在项目根目录放好 local/vanilla，或导入一个 jar / 资源包 ZIP。');
@@ -804,6 +955,8 @@
       });
       if(!list.length) throw new Error('这个包里没有 textures/block 下的 PNG');
       source = { kind:'zip', label:file.name, archiveId:res.archiveId, mod:file.name };
+      /* 导入的包同样用原版模型数据定形状（贴图用包里的），否则自定义包全是立方体 */
+      await loadVanillaModels();
       applyItems(list, file.name);
     }catch(err){
       q('#srcState').textContent = '读取失败：' + err.message;
@@ -813,6 +966,16 @@
 
   /* 纹理列表 → 3D 方块列表 */
   function applyItems(textures, label){
+    /* 贴图索引必须用"这一批即将建立的贴图"来建。
+       以前 texKeyIndex() 是懒建 + 永久缓存，而 buildModel→realModelData 又发生在 items 赋值之前，
+       首次载入时 items 还是空数组 → 索引被缓存成空表 → realModelData 永远返回 null，
+       于是所有方块都没用上原版模型数据（bell 只能落回 cube_bottom_top = 棕色方块）。 */
+    var batchIdx = Object.create(null);
+    textures.forEach(function(t){
+      var m = /textures\/(.+?)\.png$/i.exec(t.path || '');
+      if(m && !batchIdx[m[1]]) batchIdx[m[1]] = t.path;
+    });
+    TEX_BY_KEY = batchIdx;
     var groups = new Map();
     textures.forEach(function(t){
       var sp = splitTexture(t.name);
@@ -864,6 +1027,10 @@
         ns: g.ns,
         cat: classify(g.base),
         model: built.model,
+        /* 原版模型的 elements 必须带到 item 上，否则 render3D 拿 MODELS['v:xxx'] 找不到 →
+           退回 MODELS.cube_all（这才是"bell 渲染成棕色方块"的直接原因）。 */
+        modelData: built.els ? { els: built.els } : null,
+        gui: built.gui || null,
         map: map,
         texPaths: Object.keys(map).map(function(k){ return map[k]; }).filter(function(v, i, a){ return a.indexOf(v) === i; }),
         texImgs: null,
