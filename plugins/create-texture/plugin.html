@@ -1905,6 +1905,16 @@ const PWModelView = (() => {
       btn.style.display = on ? '' : 'none';
     });
   }
+  /* 插件 iframe 是 opaque origin（sandbox 不带 allow-same-origin），window.PWStructure 一定拿不到；
+     所以优先走宿主 RPC structure.writeLitematic，宿主在主页面调真模块再把字节 base64 回来。 */
+  async function writeLitematicViaHost(opts){
+    const resp = await call('structure.writeLitematic', opts);
+    if(!resp || !resp.ok || !resp.base64) throw new Error('宿主没有返回结构字节');
+    const bin = atob(resp.base64);
+    const out = new Uint8Array(bin.length);
+    for(let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
   function safeFileName(s){
     return String(s == null ? '' : s)
       .replace(/[\\/:*?"<>|\r\n\t]+/g, '_')
@@ -1930,7 +1940,6 @@ const PWModelView = (() => {
     const f = current || (previewCtx && previewCtx.f) || null;
     if(!f || !f.id){ toast('先选一个方块族，再导出拼接结构'); return; }
     const api = structureApi();
-    if(!api){ toast('当前页面没有 PWStructure（structure-nbt.js 未加载），无法导出 .litematic'); return; }
     const size = readGridForExport();
     const volume = size[0] * size[1] * size[2];
     const rawId = String(f.id).trim();
@@ -1944,15 +1953,16 @@ const PWModelView = (() => {
     btn.disabled = true;
     btn.textContent = '导出中…';
     try{
-      const bytes = await api.writeLitematic({
+      const payload = {
         name: (f.zhName || f.id) + ' ' + size.join('×'),
         author: 'Pixel Workshop',
         description: 'Pixel Workshop 拼接预览导出 · ' + blockName + ' · ' + size.join('×'),
         size,
         palette: ['minecraft:air', blockName],
         blocks,
-        dataVersion: Number(api.DEFAULT_DATA_VERSION) || 3465
-      });
+        dataVersion: api ? (Number(api.DEFAULT_DATA_VERSION) || 3465) : 3465
+      };
+      const bytes = api ? await api.writeLitematic(payload) : await writeLitematicViaHost(payload);
       downloadBytes(bytes, fileName);
       toast('已导出 ' + fileName + '（' + size.join('×') + ' · ' + volume + ' 格 ' + blockName + '）');
     }catch(err){

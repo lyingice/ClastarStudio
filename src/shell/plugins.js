@@ -635,6 +635,21 @@ const PWPlugins = (() => {
       PWArchive.download(new Blob([bytes], {type:params.mime || 'application/octet-stream'}), params.filename || 'plugin-download');
       return true;
     }
+    if(method === 'structure.writeLitematic'){
+      /* 插件 iframe 是 opaque origin（sandbox 无 allow-same-origin），拿不到 window.PWStructure，
+         所以由宿主代跑；字节走 base64 回传（Uint8Array 不能直接过 postMessage 的便利序列化）。 */
+      need(p, 'download');
+      if(typeof PWStructure === 'undefined' || !PWStructure.writeLitematic){
+        throw new Error('结构导出模块未加载（structure-nbt.js）');
+      }
+      const bytes = await PWStructure.writeLitematic(params || {});
+      let bin = '';
+      const CH = 0x8000;
+      for(let i = 0; i < bytes.length; i += CH){
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+      }
+      return { ok:true, bytes:bytes.length, base64:btoa(bin) };
+    }
     if(method === 'zip.create'){
       need(p, 'download');
       const list = Array.isArray(params.files) ? params.files.slice(0, 8000) : [];
