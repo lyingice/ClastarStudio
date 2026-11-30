@@ -240,6 +240,14 @@
 
 
 
+<script>
+/* three.js 是插件共用的重型依赖（669KB）。本体只加载一次源码，
+   打开插件时由 plugins.js 注入进 iframe，
+   这样插件自己不必各存一份，避免把 localStorage 撑爆。 */
+fetch("src/vendor/three.min.js").then(function(r){ return r.ok ? r.text() : ""; })
+  .then(function(txt){ if(txt) window.__PW_VENDOR_THREE__ = txt; })
+  .catch(function(){});
+</script>
 <script src="src/embedded/composite.js"></script>
 <script src="src/embedded/entity.js"></script>
 <script src="src/embedded/ctex.js"></script>
@@ -272,6 +280,7 @@
 <script src="src/shell/tutorial.js"></script>
 <script src="src/shell/sidebar.js"></script>
 <script src="src/shell/structure-nbt.js"></script>
+<script src="src/vendor/three.min.js"></script>
 <script src="src/shell/init.js"></script>
 </body>
 </html>

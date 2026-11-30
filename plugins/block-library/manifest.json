@@ -22,5 +22,8 @@
       "description": "浏览原版 / 模组方块纹理并导入工作区"
     }
   ],
-  "entry": "plugin.html"
+  "entry": "plugin.html",
+  "vendor": [
+    "three"
+  ]
 }

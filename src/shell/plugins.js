@@ -335,11 +335,19 @@ const PWPlugins = (() => {
     const connect = allowNet ? "connect-src * data: blob:" : "connect-src 'none'";
     return '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob: https:; media-src data: blob: https:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; ' + connect + '; form-action \'none\'; base-uri \'none\';">';
   }
-  function injectCSP(html, perms){
+  function injectCSP(html, perms, vendors){
     const csp = cspMeta(perms);
     html = String(html || '');
-    if(/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, m => m + csp);
-    return csp + html;
+    /* three.js 这类重型依赖由本体统一提供：插件在 manifest 里写 vendor:["three"] 就行，
+       自己不用内联 669KB（那样每个插件都要占一份 localStorage，很容易撑爆）。
+       源码在 index.html 启动时 fetch 进 window.__PW_VENDOR_THREE__。 */
+    let head = csp;
+    const want = Array.isArray(vendors) ? vendors : [];
+    if(want.indexOf('three') >= 0 && window.__PW_VENDOR_THREE__){
+      head += '<script>' + window.__PW_VENDOR_THREE__ + '</script>';
+    }
+    if(/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, m => m + head);
+    return head + html;
   }
   function apiContext(t, p){
     const hit = t.payload && t.payload.cardId ? findCardAnywhere(t.payload.cardId) : null;
@@ -383,7 +391,7 @@ const PWPlugins = (() => {
     fr.className = 'plugin-frame';
     fr.setAttribute('sandbox', 'allow-scripts allow-downloads');
     fr.setAttribute('title', p.manifest.name);
-    fr.srcdoc = injectCSP(p.html, (p.manifest && p.manifest.permissions) || []);
+    fr.srcdoc = injectCSP(p.html, (p.manifest && p.manifest.permissions) || [], (p.manifest && p.manifest.vendor) || []);
     pane.appendChild(fr);
     host.appendChild(pane);
     t._pane = pane; t._frame = fr; t._pluginFrame = fr;

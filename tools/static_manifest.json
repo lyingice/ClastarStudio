@@ -73,7 +73,8 @@
     "./manifest.json",
     "./icon-192.png",
     "./icon-512.png",
-    "./src/shell/structure-nbt.js"
+    "./src/shell/structure-nbt.js",
+    "./src/vendor/three.min.js"
   ],
   "sw_exclude_prefixes": [
     "./local/",
