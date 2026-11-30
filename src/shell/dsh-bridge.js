@@ -10,6 +10,33 @@ const PWBridge = (() => {
   const LS_LAST = 'pw_dsh_last_sync';
   const BRIDGE_SCHEMA = 'clastar.dsh.asset-index/v1';
 
+  /* ── 只读动作通道 ────────────────────────────────────────────
+     纯静态站没有后端，页面自己也开不了 HTTP 服务，所以由
+     tools/clastar_mcp.py 在本机回环地址上开一个队列端点：
+       本页 ──GET  /api/dsh/queue/pending ──▶ 取任务
+       本页 ──POST /api/dsh/queue/reply   ──▶ 回结果
+     这里只实现三个只读动作：probe / render_block / get_layers。
+     不实现任何写操作（改像素、改卡片、导出）。 */
+  const LS_QUEUE_PORT = 'pw_dsh_queue_port';
+  const LS_QUEUE_AUTO = 'pw_dsh_queue_auto';
+  const QUEUE_PORTS = [8765, 8766, 8767, 8768, 8769, 8770, 8771, 8772, 8773, 8774];
+  const QUEUE_PROTOCOL = 'clastar.dsh.action/v1';
+  const QUEUE_POLL_WAIT = 1500;
+  const QUEUE_OPS = ['probe', 'render_block', 'get_layers'];
+  const channel = {
+    running: false,
+    endpoint: '',
+    port: 0,
+    serverInfo: null,
+    polling: false,
+    lastPollAt: 0,
+    lastReplyAt: 0,
+    handled: 0,
+    failed: 0,
+    lastError: '',
+    startedAt: 0
+  };
+
   function getNamespace(){
     try{
       const saved = localStorage.getItem(LS_NS);
@@ -502,11 +529,707 @@ const PWBridge = (() => {
           command: 'python',
           args: ['tools/clastar_mcp.py'],
           env: {
-            CLASTAR_DSH_BRIDGE_DIR: '~/.clastar-studio/dsh-bridge'
+            CLASTAR_DSH_BRIDGE_DIR: '~/.clastar-studio/dsh-bridge',
+            CLASTAR_DSH_QUEUE_PORT: '8765'
           }
         }
       }
     }, null, 2);
+  }
+
+  /* ============================================================
+     只读动作通道：端口发现 / 轮询 / 三个只读 handler
+     ============================================================ */
+  function sleep(ms){ return new Promise(r => setTimeout(r, Math.max(0, ms | 0))); }
+
+  function mkErr(code, message){
+    const err = new Error(message || code);
+    err.code = code || 'E_FAILED';
+    return err;
+  }
+
+  function clampInt(value, low, high, fallback){
+    const n = parseInt(value, 10);
+    if(!isFinite(n)) return fallback;
+    return Math.max(low, Math.min(high, n));
+  }
+
+  function queueBaseFor(port){ return 'http://127.0.0.1:' + port; }
+
+  function savedQueuePort(){
+    try{
+      const port = parseInt(localStorage.getItem(LS_QUEUE_PORT) || '', 10);
+      return (port > 0 && port < 65536) ? port : 0;
+    }catch(_){ return 0; }
+  }
+
+  async function fetchJson(url, opts, timeoutMs){
+    const useAbort = typeof AbortController === 'function';
+    const ctrl = useAbort ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => { try{ ctrl.abort(); }catch(_){} }, Math.max(200, timeoutMs | 0)) : null;
+    try{
+      const init = Object.assign({ cache: 'no-store', credentials: 'omit', mode: 'cors' }, opts || {});
+      if(ctrl) init.signal = ctrl.signal;
+      const resp = await fetch(url, init);
+      const text = await resp.text();
+      let data = null;
+      try{ data = text ? JSON.parse(text) : null; }catch(_){ data = null; }
+      if(!resp.ok) throw mkErr('E_HTTP_' + resp.status, (data && (data.error || data.message)) || ('HTTP ' + resp.status));
+      return data;
+    }finally{
+      if(timer) clearTimeout(timer);
+    }
+  }
+
+  async function discoverQueue(){
+    const saved = savedQueuePort();
+    const ports = QUEUE_PORTS.filter(p => p !== saved);
+    if(saved) ports.unshift(saved);
+    const probes = ports.map(port => fetchJson(queueBaseFor(port) + '/api/dsh/queue/hello', null, 900)
+      .then(info => (info && info.ok && info.server === 'clastar-dsh-queue') ? { port: port, info: info } : null)
+      .catch(() => null));
+    const results = await Promise.all(probes);
+    for(let i = 0; i < ports.length; i++){
+      if(results[i]) return Object.assign({ base: queueBaseFor(ports[i]) }, results[i]);
+    }
+    return null;
+  }
+
+  function getChannelState(){
+    return {
+      running: channel.running,
+      connected: !!(channel.running && channel.endpoint),
+      endpoint: channel.endpoint,
+      port: channel.port,
+      protocol: QUEUE_PROTOCOL,
+      ops: QUEUE_OPS.slice(),
+      handled: channel.handled,
+      failed: channel.failed,
+      lastError: channel.lastError,
+      lastPollAt: channel.lastPollAt || null,
+      lastReplyAt: channel.lastReplyAt || null,
+      startedAt: channel.startedAt || null,
+      server: channel.serverInfo
+    };
+  }
+
+  function channelBadgeText(){
+    if(channel.running && channel.endpoint){
+      return '已连接 · ' + channel.endpoint + ' · 已处理 ' + channel.handled +
+        (channel.failed ? ' 个任务（失败 ' + channel.failed + '）' : ' 个任务');
+    }
+    if(channel.running) return '连接中…';
+    return '未启用';
+  }
+
+  function refreshChannelBadge(){
+    const el = document.getElementById('dshQueueState');
+    if(!el) return;
+    el.textContent = 'AI 只读动作通道：' + channelBadgeText();
+    el.dataset.state = channel.running ? (channel.endpoint ? 'on' : 'wait') : 'off';
+    el.style.color = (channel.running && channel.endpoint) ? 'var(--accent2, #6fc244)' : '';
+    const btn = document.getElementById('dshQueueBtn');
+    if(btn) btn.textContent = channel.running ? '断开' : '启用';
+  }
+
+  async function startActionChannel(opts){
+    opts = opts || {};
+    if(channel.running) return getChannelState();
+    channel.running = true;
+    channel.lastError = '';
+    refreshChannelBadge();
+    const found = await discoverQueue();
+    if(!found){
+      channel.running = false;
+      channel.lastError = '未发现 MCP 动作队列：请先让 DSH 启动 tools/clastar_mcp.py（默认 127.0.0.1:8765）';
+      refreshChannelBadge();
+      return getChannelState();
+    }
+    channel.endpoint = found.base;
+    channel.port = found.info.port || found.port;
+    channel.serverInfo = found.info;
+    channel.startedAt = Date.now();
+    if(opts.remember !== false){
+      try{
+        localStorage.setItem(LS_QUEUE_PORT, String(channel.port));
+        if(opts.auto !== false) localStorage.setItem(LS_QUEUE_AUTO, '1');
+      }catch(_){}
+    }
+    if(!channel.polling) pollQueueLoop();
+    refreshChannelBadge();
+    if(!opts.silent) toast('AI 只读动作通道已连接：' + channel.endpoint);
+    return getChannelState();
+  }
+
+  function stopActionChannel(opts){
+    opts = opts || {};
+    channel.running = false;
+    channel.endpoint = '';
+    channel.port = 0;
+    channel.serverInfo = null;
+    channel.lastError = '';
+    try{ localStorage.removeItem(LS_QUEUE_AUTO); }catch(_){}
+    refreshChannelBadge();
+    if(!opts.silent) toast('AI 只读动作通道已断开');
+    return getChannelState();
+  }
+
+  async function pollQueueLoop(){
+    if(channel.polling) return;
+    channel.polling = true;
+    let failures = 0;
+    try{
+      while(channel.running){
+        let payload = null;
+        try{
+          payload = await fetchJson(channel.endpoint + '/api/dsh/queue/pending?wait=' + QUEUE_POLL_WAIT, null, QUEUE_POLL_WAIT + 4000);
+          failures = 0;
+          channel.lastError = '';
+          channel.lastPollAt = Date.now();
+        }catch(err){
+          failures++;
+          channel.lastError = (err && err.message) || String(err);
+          refreshChannelBadge();
+          if(failures >= 2){
+            const again = await discoverQueue();
+            if(again){
+              channel.endpoint = again.base;
+              channel.port = again.info.port || again.port;
+              channel.serverInfo = again.info;
+              failures = 0;
+            }
+          }
+          await sleep(Math.min(4000, 400 * failures));
+          continue;
+        }
+        const jobs = (payload && payload.jobs) || [];
+        for(const job of jobs){
+          if(!channel.running) break;
+          await runActionJob(job);
+        }
+        if(!jobs.length) await sleep(120);
+      }
+    }finally{
+      channel.polling = false;
+    }
+  }
+
+  async function runActionJob(job){
+    const started = Date.now();
+    let reply = null;
+    try{
+      if(!job || !job.id) throw mkErr('E_BAD_JOB', '收到的任务缺少 id');
+      const result = await dispatchAction(job.op, job.args || {});
+      reply = { id: job.id, ok: true, result: result, durationMs: Date.now() - started, protocol: QUEUE_PROTOCOL };
+      channel.handled++;
+    }catch(err){
+      reply = {
+        id: (job && job.id) || '',
+        ok: false,
+        error: (err && err.message) || String(err),
+        code: (err && err.code) || 'E_FAILED',
+        durationMs: Date.now() - started,
+        protocol: QUEUE_PROTOCOL
+      };
+      channel.failed++;
+      channel.lastError = reply.error;
+    }
+    channel.lastReplyAt = Date.now();
+    try{
+      await fetchJson(channel.endpoint + '/api/dsh/queue/reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reply)
+      }, 8000);
+    }catch(err){
+      channel.lastError = '回传失败：' + ((err && err.message) || err);
+    }
+    refreshChannelBadge();
+    return reply;
+  }
+
+  async function dispatchAction(op, args){
+    if(op === 'probe') return actionProbe(args);
+    if(op === 'render_block') return actionRenderBlock(args);
+    if(op === 'get_layers') return actionGetLayers(args);
+    throw mkErr('E_UNKNOWN_OP', '未知动作：' + op);
+  }
+
+  /* ---------------- 只读动作 1：probe ---------------- */
+  function allWorkspaces(){
+    if(typeof projectWorkspaces === 'function') return projectWorkspaces();
+    if(typeof WS !== 'undefined' && Array.isArray(WS)) return WS.filter(w => w && !w.assetLibrary);
+    return [];
+  }
+
+  function countCards(ws){
+    let n = 0;
+    ((ws && ws.cats) || []).forEach(cat => {
+      ((cat && cat.cards) || []).forEach(c => {
+        if(!c) return;
+        if(c.type === 'folder' && Array.isArray(c.cards)) n += c.cards.filter(x => x && x.type !== 'folder').length;
+        else if(c.type !== 'folder') n += 1;
+      });
+    });
+    return n;
+  }
+
+  function activeWsRef(){
+    const ws = typeof currentWS === 'function' ? currentWS() : null;
+    return ws ? { id: ws.id, name: ws.name } : null;
+  }
+
+  async function actionProbe(){
+    let local = { ok: false };
+    try{
+      local = await Promise.race([
+        probeLocalBridge(),
+        sleep(1200).then(() => ({ ok: false, timeout: true }))
+      ]);
+    }catch(_){ local = { ok: false }; }
+    const wsList = allWorkspaces();
+    return {
+      online: true,
+      mode: (local && local.ok) ? 'local' : 'static',
+      endpoint: channel.endpoint,
+      queuePort: channel.port,
+      protocol: QUEUE_PROTOCOL,
+      appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : null,
+      namespace: getNamespace(),
+      bridgeDir: (local && (local.dir || local.bridgeDir)) || (channel.serverInfo && channel.serverInfo.bridgeDir) || null,
+      localEndpoint: (local && local.ok) ? local : null,
+      activeWorkspace: activeWsRef(),
+      workspaces: wsList.map(ws => ({ id: ws.id, name: ws.name, cards: countCards(ws) })),
+      counts: {
+        workspaces: wsList.length,
+        cards: wsList.reduce((n, ws) => n + countCards(ws), 0),
+        models: (typeof PWModels !== 'undefined' && PWModels._getSets)
+          ? ((PWModels._getSets() || []).length)
+          : null
+      },
+      capabilities: QUEUE_OPS.slice(),
+      ts: Date.now()
+    };
+  }
+
+  /* ---------------- 只读动作 2：render_block ---------------- */
+  /* ref 与 index.json 保持一致：同 kind + 同 slug 时用 _2/_3 去重 */
+  let refMapCache = { at: 0, map: null };
+  function refMap(){
+    const now = Date.now();
+    if(refMapCache.map && (now - refMapCache.at) < 1500) return refMapCache.map;
+    const ns = getNamespace();
+    const used = new Set();
+    const map = {};
+    walkCards(allWorkspaces()).forEach(it => {
+      const c = it.card;
+      if(!c) return;
+      const kind = inferKind(c, it.cat);
+      const baseSlug = slugify(c.name, kind);
+      const slug = uniqueKey(used, kind + '\0' + baseSlug).split('\0')[1];
+      map[c.id] = 'clastar:' + kind + ':' + ns + ':' + slug;
+    });
+    refMapCache = { at: now, map: map };
+    return map;
+  }
+
+  /* 纯 slug（不套 fallback）：中文名得到空串，避免"任何中文名都等于同一个 slug" */
+  function slugOf(text){
+    return String(text == null ? '' : text).trim().toLowerCase()
+      .replace(/['’]/g, '')
+      .replace(/[^a-z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+  }
+
+  function cardRefOf(item){
+    const c = (item && item.card) || {};
+    const map = refMap();
+    if(c.id && map[c.id]) return map[c.id];
+    return 'clastar:' + inferKind(item && item.card, item && item.cat) + ':' + getNamespace() + ':' + slugify(c.name, 'block');
+  }
+
+  function findWorkshopCard(opts){
+    opts = opts || {};
+    const cardId = String(opts.cardId || '').trim();
+    if(cardId){
+      const hit = typeof findCardAnywhere === 'function' ? findCardAnywhere(cardId) : null;
+      if(hit && hit.card && hit.card.type !== 'folder') return Object.assign({}, hit, { ref: cardRefOf(hit), kind: inferKind(hit.card, hit.cat) });
+      throw mkErr('E_CARD_NOT_FOUND', '找不到卡片 id：' + cardId);
+    }
+    const rawName = String(opts.name || '').trim();
+    if(!rawName) throw mkErr('E_ARGS', '缺少 name 或 cardId');
+    const nsRaw = String(opts.namespace || '').trim();
+    const nsLower = nsRaw.toLowerCase();
+    const nsSlug = slugOf(nsRaw);
+    const nsIsRaw = /[^\x00-\x7F]/.test(nsRaw);
+    const isRef = rawName.indexOf('clastar:') === 0;
+    const wantSlug = slugOf(isRef ? rawName.replace(/^clastar:[^:]+:[^:]+:/, '') : rawName);
+    const pool = walkCards(allWorkspaces()).filter(it => {
+      if(!it.card) return false;
+      if(!nsRaw) return true;
+      const wsName = String((it.ws && it.ws.name) || '').trim();
+      if(nsIsRaw) return wsName.toLowerCase() === nsLower;
+      return slugOf(wsName) === nsSlug;
+    });
+    const decorate = it => Object.assign({}, it, { ref: cardRefOf(it), kind: inferKind(it.card, it.cat) });
+    if(isRef){
+      const byRef = pool.find(it => cardRefOf(it) === rawName);
+      if(byRef) return decorate(byRef);
+    }
+    const byName = pool.filter(it => String(it.card.name || '').trim() === rawName);
+    if(byName.length) return decorate(byName[0]);
+    if(wantSlug){
+      const bySlug = pool.filter(it => slugOf(it.card.name) === wantSlug);
+      if(bySlug.length) return decorate(bySlug[0]);
+    }
+    throw mkErr('E_CARD_NOT_FOUND', '找不到卡片：' + rawName + (nsRaw ? '（工作区 ' + nsRaw + '）' : ''));
+  }
+
+  function blockRig(){
+    /* 这段函数会被 toString() 后注入 iframe：与内嵌渲染器同一作用域，
+       因此能直接读写它的 state / ctx / texImg / draw。 */
+    window.__pwTexReady = function(){
+      try{
+        const keys = Object.keys(state.textures || {});
+        for(let i = 0; i < keys.length; i++){
+          const k = keys[i];
+          if(!state.textures[k]) continue;
+          const im = texImg[k];
+          if(!im || !im.complete || !im.naturalWidth) return false;
+        }
+        return true;
+      }catch(_){ return true; }
+    };
+    window.__pwIso = function(size){
+      size = Math.max(64, Math.min(2048, size | 0)) || 320;
+      const off = document.createElement('canvas');
+      off.width = off.height = size;
+      const old = {
+        ctx: ctx, W: W, H: H, DPR: DPR,
+        yaw: state.yaw, pitch: state.pitch, zoom: state.zoom,
+        hl: state.hl, grid: state.grid, sel: state.sel
+      };
+      try{
+        ctx = off.getContext('2d');
+        W = H = size;
+        DPR = 1;
+        state.yaw = -35; state.pitch = -25; state.zoom = 1;
+        state.hl = false; state.grid = false; state.sel = null;
+        draw();
+      }finally{
+        ctx = old.ctx; W = old.W; H = old.H; DPR = old.DPR;
+        state.yaw = old.yaw; state.pitch = old.pitch; state.zoom = old.zoom;
+        state.hl = old.hl; state.grid = old.grid; state.sel = old.sel;
+      }
+      return off.toDataURL('image/png');
+    };
+  }
+
+  function blockRigScript(){
+    return '<' + 'script>(' + blockRig.toString() + ')();</' + 'script>';
+  }
+
+  function loadImage(url, timeoutMs){
+    return new Promise((resolve, reject) => {
+      const im = new Image();
+      const timer = setTimeout(() => reject(mkErr('E_IMG_TIMEOUT', '图片加载超时')), timeoutMs || 4000);
+      im.onload = () => { clearTimeout(timer); resolve(im); };
+      im.onerror = () => { clearTimeout(timer); reject(mkErr('E_IMG_LOAD', '图片加载失败')); };
+      im.src = url;
+    });
+  }
+
+  async function measureImage(url){
+    if(!url) return null;
+    try{
+      const im = await loadImage(url, 3000);
+      return { w: im.naturalWidth || im.width, h: im.naturalHeight || im.height };
+    }catch(_){ return null; }
+  }
+
+  async function upscaleDataUrl(url, size){
+    try{
+      const im = await loadImage(url, 3000);
+      if((im.naturalWidth || im.width) === size && (im.naturalHeight || im.height) === size) return url;
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = size;
+      const g = cv.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(im, 0, 0, size, size);
+      return cv.toDataURL('image/png');
+    }catch(_){ return url; }
+  }
+
+  async function renderBlockPng(card, size){
+    const src = typeof embedSource === 'function' ? embedSource('block') : null;
+    if(!src) throw mkErr('E_NO_RENDERER', '内嵌方块渲染器缺失（src/embedded/block.js 未加载）');
+    const holder = document.createElement('div');
+    holder.style.cssText = 'position:fixed;left:-20000px;top:-20000px;width:8px;height:8px;overflow:hidden;pointer-events:none;opacity:0';
+    const fr = document.createElement('iframe');
+    fr.setAttribute('aria-hidden', 'true');
+    fr.setAttribute('tabindex', '-1');
+    fr.style.cssText = 'width:256px;height:256px;border:0';
+    fr.srcdoc = src.replace(/<\/body>/i, blockRigScript() + '</body>');
+    const loaded = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(mkErr('E_RENDER_TIMEOUT', '内嵌方块渲染器加载超时')), 12000);
+      fr.addEventListener('load', () => { clearTimeout(timer); resolve(true); }, { once: true });
+    });
+    holder.appendChild(fr);
+    document.body.appendChild(holder);
+    try{
+      await loaded;
+      const w = fr.contentWindow;
+      if(!w || !w.BS || typeof w.BS.load !== 'function') throw mkErr('E_NO_RENDERER', '内嵌渲染器没有暴露 BS 接口');
+      w.BS.load(card.block || {});
+      try{ w.BS.setPreview(true); }catch(_){}
+      const deadline = Date.now() + 4000;
+      while(Date.now() < deadline){
+        let ready = true;
+        try{ ready = typeof w.__pwTexReady === 'function' ? w.__pwTexReady() : true; }catch(_){ ready = true; }
+        if(ready) break;
+        await sleep(40);
+      }
+      let url = '';
+      for(let attempt = 0; attempt < 3; attempt++){
+        try{ url = (typeof w.__pwIso === 'function' && w.__pwIso(size)) || ''; }catch(_){ url = ''; }
+        if(!url || url.length < 512){
+          try{
+            const snap = w.BS.snapshot();
+            if(snap && snap.thumb) url = await upscaleDataUrl(snap.thumb, size);
+          }catch(_){}
+        }
+        if(url && url.length >= 512) break;
+        await sleep(120);
+      }
+      if(!url || url.length < 512) throw mkErr('E_RENDER_EMPTY', '渲染没有产出图像');
+      return url;
+    }finally{
+      try{ holder.remove(); }catch(_){}
+    }
+  }
+
+  async function actionRenderBlock(args){
+    const hit = findWorkshopCard({ cardId: args.cardId, name: args.name, namespace: args.namespace });
+    const card = hit.card;
+    if(!card.block) throw mkErr('E_NOT_BLOCK', '该卡片不是方块材质卡（没有 block 数据）：' + (card.name || card.id));
+    const size = clampInt(args.size, 64, 2048, 320);
+    const started = Date.now();
+    const png = await renderBlockPng(card, size);
+    return {
+      cardId: card.id,
+      ref: hit.ref,
+      name: card.name || hit.ref,
+      kind: 'block',
+      model: (card.block && card.block.model) || null,
+      faces: (card.block && card.block.textures) ? Object.keys(card.block.textures) : [],
+      size: size,
+      width: size,
+      height: size,
+      mime: 'image/png',
+      workspace: hit.ws ? hit.ws.name : '',
+      category: hit.cat ? hit.cat.name : '',
+      renderMs: Date.now() - started,
+      dataUrl: png
+    };
+  }
+
+  /* ---------------- 只读动作 3：get_layers ---------------- */
+  function liveCtexLayers(card){
+    const tabs = (typeof S !== 'undefined' && Array.isArray(S.tabs)) ? S.tabs : [];
+    const tab = tabs.find(t => (t.kind === 'ctex' || t.kind === 'tex') && t._frame && t.payload &&
+      (t.payload.id === card.id || t.payload === card));
+    if(!tab) return null;
+    try{
+      const w = tab._frame.contentWindow;
+      if(!w || typeof w.eval !== 'function') return null;
+      const meta = w.eval('(function(){' +
+        'var out={w:W,h:H,cur:curLayer,layers:[]};' +
+        'for(var i=0;i<layers.length;i++){' +
+          'var L=layers[i];var d=L.data||[];var used=false;' +
+          'for(var j=3;j<d.length;j+=4){ if(d[j]){ used=true; break; } }' +
+          'out.layers.push({name:L.name,blend:L.blend||"normal",opacity:(L.opacity===undefined?1:L.opacity),' +
+            'visible:!!L.visible,clip:!!L.clip,clipAll:!!L.clipAll,hasPixels:used});' +
+        '}' +
+        'return out;})()');
+      if(!meta || !Array.isArray(meta.layers)) return null;
+      return {
+        layerModel: 'ctex',
+        layerSource: 'live-editor',
+        size: { w: meta.w, h: meta.h },
+        activeLayerIndex: meta.cur,
+        layers: meta.layers.map((L, i) => ({
+          index: i,
+          name: L.name,
+          blend: L.blend,
+          opacity: L.opacity,
+          visible: !!L.visible,
+          clip: !!L.clip,
+          clipAll: !!L.clipAll,
+          size: { w: meta.w, h: meta.h },
+          hasPixels: !!L.hasPixels
+        })),
+        note: '图层来自当前打开着的纹理编辑器（实时状态）。工坊只把 {w,h} 持久化到卡片，刷新后多图层会合并成一层。'
+      };
+    }catch(_){ return null; }
+  }
+
+  function framesFromMeta(meta){
+    const anim = meta && meta.animation;
+    if(!anim) return null;
+    if(Array.isArray(anim.frames)) return anim.frames.length;
+    return null;
+  }
+
+  async function structuredLayers(card){
+    if(card.block){
+      const textures = (card.block && card.block.textures) || {};
+      const mcmeta = (card.block && card.block.mcmeta) || {};
+      const keys = Object.keys(textures).filter(k => textures[k]);
+      const layers = [];
+      for(let i = 0; i < keys.length; i++){
+        const key = keys[i];
+        layers.push({
+          index: i,
+          slot: key,
+          name: key,
+          blend: null,
+          opacity: null,
+          visible: true,
+          clip: false,
+          size: await measureImage(textures[key]),
+          frames: framesFromMeta(mcmeta[key]),
+          animated: !!mcmeta[key]
+        });
+      }
+      return {
+        layerModel: 'block-faces',
+        layerSource: 'card',
+        model: (card.block && card.block.model) || null,
+        layers: layers,
+        note: '方块卡片按「材质槽位」组织，没有混合模式 / 透明度概念；每个槽位是一张独立贴图。'
+      };
+    }
+    if(card.composite){
+      const sources = (card.composite && Array.isArray(card.composite.sources)) ? card.composite.sources : [];
+      const layers = [];
+      for(let i = 0; i < sources.length; i++){
+        if(!sources[i]) continue;
+        layers.push({
+          index: layers.length,
+          slot: 'source_' + (i + 1),
+          name: '复合源 ' + (i + 1),
+          blend: null,
+          opacity: null,
+          visible: true,
+          clip: false,
+          size: await measureImage(sources[i])
+        });
+      }
+      return {
+        layerModel: 'composite-sources',
+        layerSource: 'card',
+        caseSize: (card.composite && card.composite.caseSize) || 1,
+        layers: layers,
+        note: '复合纹理卡片：图层是拼进方块纹理的源图，混合在渲染时按贴图叠加完成。'
+      };
+    }
+    if(card.create && Array.isArray(card.create.slots)){
+      const layers = [];
+      for(const slot of card.create.slots){
+        if(!slot) continue;
+        layers.push({
+          index: layers.length,
+          slot: slot.role || 'slot',
+          name: slot.role || slot.packPath || ('槽位 ' + (layers.length + 1)),
+          blend: null,
+          opacity: null,
+          visible: true,
+          clip: false,
+          path: slot.packPath || null,
+          size: await measureImage(slot.data),
+          mcmeta: slot.mcmeta || null
+        });
+      }
+      return {
+        layerModel: 'create-slots',
+        layerSource: 'card',
+        layers: layers,
+        note: '创建器卡片：每个槽位对应资源包里的一张 PNG，没有混合模式。'
+      };
+    }
+    if(card.armor){
+      const textures = (card.armor && card.armor.textures) || {};
+      const roles = Object.keys(textures).filter(k => textures[k]);
+      const layers = [];
+      for(let i = 0; i < roles.length; i++){
+        layers.push({
+          index: i,
+          slot: roles[i],
+          name: roles[i],
+          blend: null,
+          opacity: null,
+          visible: true,
+          clip: false,
+          size: await measureImage(textures[roles[i]])
+        });
+      }
+      return {
+        layerModel: 'armor-textures',
+        layerSource: 'card',
+        profile: (card.armor && card.armor.profile) || 'armor',
+        layers: layers,
+        note: '装备 / 实体纹理卡片：按部位存多张纹理，没有混合模式。'
+      };
+    }
+    return null;
+  }
+
+  async function actionGetLayers(args){
+    const hit = findWorkshopCard({ cardId: args.cardId, name: args.name, namespace: args.namespace });
+    const card = hit.card;
+    const base = {
+      cardId: card.id,
+      name: card.name || card.id,
+      ref: hit.ref,
+      kind: hit.kind || inferKind(card, hit.cat),
+      workspace: hit.ws ? hit.ws.name : '',
+      category: hit.cat ? hit.cat.name : '',
+      dimensions: dimsOf(card) || null
+    };
+    const live = liveCtexLayers(card);
+    if(live) return Object.assign(base, live);
+    const structured = await structuredLayers(card);
+    if(structured) return Object.assign(base, structured);
+    const img = typeof cardImage === 'function' ? cardImage(card) : (card.full || card.thumb || null);
+    return Object.assign(base, {
+      layerModel: 'single-texture',
+      layerSource: 'flattened',
+      layers: [{
+        index: 0,
+        name: card.name || '底图',
+        blend: 'normal',
+        opacity: 1,
+        visible: true,
+        clip: false,
+        size: await measureImage(img)
+      }],
+      note: '该卡片是单张位图，没有独立图层；blend / opacity 固定为 normal / 1。'
+    });
+  }
+
+  /* 上次启用过就把通道接回来（页面刷新后 AI 侧不用再点一次） */
+  function autoStartChannel(){
+    let auto = '0';
+    try{ auto = localStorage.getItem(LS_QUEUE_AUTO) || '0'; }catch(_){}
+    if(auto !== '1') return;
+    setTimeout(() => {
+      if(!channel.running) startActionChannel({ silent: true, auto: false });
+    }, 1200);
+  }
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', autoStartChannel);
+  }else{
+    autoStartChannel();
   }
 
   function openTextPreview(title, text){
@@ -545,6 +1268,12 @@ const PWBridge = (() => {
           '<button class="pack-x" data-close title="关闭">✕</button></div>' +
         '<div class="pack-body">' +
           '<div class="dsh-status" id="dshStatusBox">正在检测本地 DSH 桥接服务…</div>' +
+          '<div id="dshQueueBox" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12px">' +
+            '<span id="dshQueueState">AI 只读动作通道：未启用</span>' +
+            '<button class="btn sm" id="dshQueueBtn" type="button">启用</button>' +
+            '<button class="btn sm light" id="dshQueueRefreshBtn" type="button">刷新状态</button>' +
+            '<span style="opacity:.65">需先让 DSH 启动 tools/clastar_mcp.py</span>' +
+          '</div>' +
           '<div class="pack-grid" style="margin-top:8px">' +
             '<label>默认命名空间<input id="dshNsInput" value="' + esc(ns) + '" maxlength="48" spellcheck="false"></label>' +
             '<label>索引范围<select id="dshScopeSelect">' +
@@ -664,6 +1393,31 @@ const PWBridge = (() => {
       }
     };
 
+    const queueBtn = mask.querySelector('#dshQueueBtn');
+    queueBtn.onclick = async () => {
+      queueBtn.disabled = true;
+      try{
+        if(channel.running) stopActionChannel({});
+        else await startActionChannel({});
+      }catch(err){
+        toast('动作通道异常：' + ((err && err.message) || err));
+      }finally{
+        queueBtn.disabled = false;
+        refreshChannelBadge();
+      }
+    };
+    mask.querySelector('#dshQueueRefreshBtn').onclick = async () => {
+      if(channel.running){
+        const st = getChannelState();
+        toast(st.connected ? ('动作通道已连接：' + st.endpoint + '（已处理 ' + st.handled + ' 个任务）') : ('动作通道未连接：' + (st.lastError || '未知原因')));
+        refreshChannelBadge();
+        return;
+      }
+      const st = await startActionChannel({});
+      if(!st.connected) toast(st.lastError || '未发现 MCP 动作队列');
+      refreshChannelBadge();
+    };
+    refreshChannelBadge();
     refreshStatus();
     refreshPreview();
   }
@@ -677,7 +1431,14 @@ const PWBridge = (() => {
     syncToLocal,
     probeLocalBridge,
     mcpConfigSnippet,
-    openModal
+    openModal,
+    /* 只读动作通道（AI 侧可调用，也可在控制台调试） */
+    startActionChannel,
+    stopActionChannel,
+    actionChannelState: getChannelState,
+    dispatchAction,
+    findWorkshopCard,
+    renderBlockPng
   };
 })();
 window.PWBridge = PWBridge;
