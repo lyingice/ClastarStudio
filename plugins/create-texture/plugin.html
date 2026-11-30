@@ -126,6 +126,14 @@
     overflow:hidden;word-break:break-all}
   .place-cell:hover{background:#252b35;color:#cfd6e2}
   .place-cell.on{background:#2f4a24;border-color:#4c9a2a;color:#c8e6b0}
+  .place-cell b{display:block;font-size:11px;font-weight:600;line-height:1.15}
+  .place-cell i{display:block;font-style:normal;font-size:8px;color:#7f8b9b;margin-top:1px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .place-cell.on i{color:#a9d48a}
+  .place-cell.manual{background:#3a3016;border-color:#c8952a;color:#f0d59a}
+  .place-cell.manual i{color:#e0bd77}
+  #pvPlaceBox label.chk{display:inline-flex;align-items:center;gap:3px}
+  #pvPlaceAuto{accent-color:var(--accent)}
   #previewGridBox input{width:38px;height:22px;padding:0 3px;font:11px ui-monospace,Consolas,monospace;
     background:#232830;color:#e6e9ef;border:1px solid #3a3f4a;border-radius:3px;text-align:center}
   .preview-empty{padding:18px 10px;text-align:center;color:#888;font-size:9.5px;line-height:1.7;border:1px dashed #3b3b3b;margin-bottom:9px}
@@ -644,8 +652,9 @@ const PWModelView = (() => {
   /* 多方块拼接预览：CT / 连接纹理的接缝单块看不出来，按长宽高平铺才验证得了 */
   let previewGrid = [1, 1, 1];
   /* 放置板：CT 类方块动辄十几个分支（中间/边/角 × 有窗/无窗），单看一个根本不知道
-     它在整体里是哪个位置。这里给一张网格，每格可以指定不同分支，拼起来才看得懂。 */
-  const placeBoard = { active: false, w: 3, h: 3, cells: null };
+     它在整体里是哪个位置。这里给一张网格，每格只标记「有没有方块」，
+     分支由 blockstate 规则 + 4 邻居自动算出来；也可以手动指定分支覆盖。 */
+  const placeBoard = { active: false, w: 3, h: 3, cells: null, auto: true };
   let previewCtx = null;   // { f, branch } 供改拼接尺寸后重绘
   let previewToken = 0;
   let previewCam = { yaw:-35, pitch:26, zoom:1 };
@@ -867,6 +876,7 @@ const PWModelView = (() => {
           (Array.isArray(ap) ? ap : [ap]).forEach(x => { if(x && x.model) modelKeys.add(normModelRef(x.model)); });
         });
       }
+      const rules = parseStateRules(bs);
       const itemKey = ['item/' + id, 'item/' + id + '_inventory'].find(k => modelMap.has(k))
         || [...modelMap.keys()].find(k => k.startsWith('item/') && k.split('/').pop() === id)
         || '';
@@ -925,7 +935,7 @@ const PWModelView = (() => {
       out.push({
         id, blockId:id, zhName:displayNameOf(id), category:guessCategory(id),
         stateKeys:[...new Set(stateKeys)], stateCount:stateKeys.length,
-        modelKeys:[...modelKeys], itemKey, branches, textures,
+        modelKeys:[...modelKeys], itemKey, branches, textures, rules,
         modelCount:modelKeys.size, branchCount:branches.length,
         hasItem:branches.some(b => b.kind === 'item' || b.item),
         hasCT:textures.some(t => t.connected),
@@ -961,6 +971,83 @@ const PWModelView = (() => {
   function normVanillaParent(ref){
     if(typeof ref !== 'string') return '';
     return ref.replace(/^minecraft:/, '').replace(/^create:/, '');
+  }
+  /* ---------------- blockstate 规则表 ----------------
+     vanilla 的 blockstate 有两种写法，这里都归一成
+       { kind:'variants'|'multipart', props:[...], domain:{prop:[values]}, entries:[{when, models:[{model,x,y}]}] }
+     variants 的键是 "a=b,c=d"，multipart 的 when 支持 值数组 / OR / AND 嵌套。
+     这份表就是「属性条件 → 模型名」的映射，放置板自动连接全靠它。 */
+  function collectWhenProps(when, props, domain){
+    if(!when || typeof when !== 'object') return;
+    Object.keys(when).forEach(key => {
+      if(key === 'OR' || key === 'or' || key === 'AND' || key === 'and'){
+        (Array.isArray(when[key]) ? when[key] : [when[key]]).forEach(w => collectWhenProps(w, props, domain));
+        return;
+      }
+      if(!props.includes(key)) props.push(key);
+      const vals = Array.isArray(when[key]) ? when[key] : [when[key]];
+      const set = domain[key] || (domain[key] = []);
+      vals.forEach(v => { const s = String(v); if(!set.includes(s)) set.push(s); });
+    });
+  }
+  function parseVariantKey(key){
+    const when = {};
+    String(key || '').split(',').forEach(pair => {
+      const i = pair.indexOf('=');
+      if(i < 0) return;
+      const k = pair.slice(0, i).trim();
+      const v = pair.slice(i + 1).trim();
+      if(k) when[k] = v;
+    });
+    return when;
+  }
+  function parseStateRules(bs){
+    if(!bs || typeof bs !== 'object') return null;
+    const props = [], domain = {}, entries = [];
+    let kind = '';
+    if(bs.variants && typeof bs.variants === 'object'){
+      kind = 'variants';
+      for(const [key, val] of Object.entries(bs.variants)){
+        const when = parseVariantKey(key);
+        collectWhenProps(when, props, domain);
+        const models = (Array.isArray(val) ? val : [val])
+          .filter(x => x && x.model)
+          .map(x => ({ model:normModelRef(x.model), x:+x.x || 0, y:+x.y || 0, uvlock:!!x.uvlock }));
+        if(models.length) entries.push({ when, models });
+      }
+    }
+    if(Array.isArray(bs.multipart)){
+      kind = 'multipart';
+      bs.multipart.forEach(part => {
+        if(!part) return;
+        collectWhenProps(part.when, props, domain);
+        const ap = part.apply;
+        const models = (Array.isArray(ap) ? ap : [ap])
+          .filter(x => x && x.model)
+          .map(x => ({ model:normModelRef(x.model), x:+x.x || 0, y:+x.y || 0, uvlock:!!x.uvlock }));
+        if(models.length) entries.push({ when:part.when || null, models });
+      });
+    }
+    if(!entries.length) return null;
+    return { kind, props, domain, entries };
+  }
+  /* when 匹配：属性名必须在状态里出现且取值命中（数组=多选一），OR/AND 递归 */
+  function matchWhen(when, state){
+    if(!when) return true;
+    return Object.keys(when).every(key => {
+      if(key === 'OR' || key === 'or'){
+        const list = Array.isArray(when[key]) ? when[key] : [when[key]];
+        return list.some(w => matchWhen(w, state));
+      }
+      if(key === 'AND' || key === 'and'){
+        const list = Array.isArray(when[key]) ? when[key] : [when[key]];
+        return list.every(w => matchWhen(w, state));
+      }
+      const want = Array.isArray(when[key]) ? when[key] : [when[key]];
+      const have = state ? state[key] : undefined;
+      if(have === undefined || have === null) return false;
+      return want.some(v => String(v) === String(have));
+    });
   }
   function isRelatedTexture(base, blockBase){
     const suffixes = ['connected','top','side','bottom','front','back','inner','outer','window','powered','unpowered','on','off','open','closed','lit','scroll','diagonal_scroll','small','medium','large','piston','short','very_short','frame','head','pole','base','wall','edge','end','axis','overlay','still','flowing'];
@@ -1442,6 +1529,130 @@ const PWModelView = (() => {
       }
     };
   }
+  /* 放置板单格：在 buildPreviewPart 的基础上做三件事
+     1) 内部面剔除：贴在「有方块」邻居边界上的面不画（否则两格的墙会叠在一起）
+     2) 把整格平移到棋盘坐标
+     3) CT 图集取格：按这个面的左右/上下邻居选 16×16 的子格 uv（保留原来的子矩形）*/
+  const CULL_MARGIN = 1.25;
+  function isInteriorFace(dir, from, to, nb){
+    if(!nb) return false;
+    if(dir === 'north') return nb.north && from[2] <= CULL_MARGIN;
+    if(dir === 'south') return nb.south && to[2] >= 16 - CULL_MARGIN;
+    if(dir === 'west')  return nb.west && from[0] <= CULL_MARGIN;
+    if(dir === 'east')  return nb.east && to[0] >= 16 - CULL_MARGIN;
+    if(dir === 'up')    return nb.up && to[1] >= 16 - CULL_MARGIN;
+    if(dir === 'down')  return nb.down && from[1] <= CULL_MARGIN;
+    return false;
+  }
+  /* blockstate 的 variants/multipart 可以带 y 旋转（90° 的整数倍），
+     旋转后面朝的方向也跟着转，内部面剔除和 CT 取格都要按转过的方向算。 */
+  const HORIZ_ROT = ['north','west','south','east'];
+  function rotFaceDir(dir, k){
+    if(!k) return dir;
+    const i = HORIZ_ROT.indexOf(dir);
+    return i < 0 ? dir : HORIZ_ROT[(i + k) % 4];
+  }
+  function buildPlaceCellPart(f, branch, nb, dx, dz, ry){
+    const k = ((Math.round((ry || 0) / 90) % 4) + 4) % 4;
+    const els = branch.elements || [];
+    const size = branch.textureSize || [16, 16];
+    const baseW = +size[0] || 16, baseH = +size[1] || 16;
+    const texList = [];
+    const texIndex = new Map();
+    const addTex = (path, atlasPath) => {
+      const key = path + (atlasPath ? '@' + atlasPath : '');
+      if(texIndex.has(key)) return texIndex.get(key);
+      const data = atlasPath
+        ? (getPreviewTexData(f, atlasPath) || missingTexture())
+        : (getPreviewTexData(f, path) || missingTexture());
+      const idx = texList.length;
+      texList.push({ name:(atlasPath || path).split('/').pop(), id:String(idx), uuid:'place-' + idx, source:data });
+      texIndex.set(key, idx);
+      return idx;
+    };
+    /* 先算出每面最终的 uv（归一化 0..1），再统一按 R 放大，这样一张 part 里
+       CT 图集（64×64）和普通纹理（16×16）可以混用同一个 resolution。 */
+    const staged = [];
+    let maxGrid = 1, anyCt = false;
+    els.forEach((el, ei) => {
+      const from = Array.isArray(el.from) ? el.from : [0, 0, 0];
+      const to = Array.isArray(el.to) ? el.to : [16, 16, 16];
+      const faces = [];
+      Object.entries(el.faces || {}).forEach(([dir, face]) => {
+        const wdir = rotFaceDir(dir, k);
+        if(isInteriorFace(wdir, from, to, nb)) return;
+        const ref = resolveTexValue(face.texture, branch.textures);
+        const path = previewTexturePath(ref);
+        const atlasPath = path ? ctAtlasPath(path) : '';
+        const uv = Array.isArray(face.uv) ? face.uv : null;
+        /* 归一化到「这张贴图内部」的 0..1，再按图集格子平移：
+           Create 的模型会有 uv=[12,4,16,12] 这种只取一部分的写法，
+           CT 时要取「同一格里的同一块」，不是整格。 */
+        const u0 = uv ? uv[0] / baseW : 0, v0 = uv ? uv[1] / baseH : 0;
+        const u1 = uv ? uv[2] / baseW : 1, v1 = uv ? uv[3] / baseH : 1;
+        let uvNorm = [u0, v0, u1, v1];
+        let useAtlas = '';
+        if(atlasPath){
+          const tbl = ctTables.get(atlasPath);
+          const tile = tbl ? ctTileFor(tbl, nb, wdir) : null;
+          if(tile){
+            const g = tbl.grid;
+            uvNorm = [(tile.col + u0) / g, (tile.row + v0) / g, (tile.col + u1) / g, (tile.row + v1) / g];
+            useAtlas = atlasPath;
+            maxGrid = Math.max(maxGrid, g);
+            anyCt = true;
+          }
+        }
+        const texPath = path || '';
+        faces.push({ dir, face, texPath, useAtlas, uvNorm });
+      });
+      staged.push({ el, from, to, faces });
+    });
+    const R = 16 * maxGrid;
+    const elements = staged.map(({ el, from, to, faces }) => {
+      const faceObj = {};
+      faces.forEach(({ dir, face, texPath, useAtlas, uvNorm }) => {
+        const idx = texPath ? addTex(texPath, useAtlas) : undefined;
+        const nf = { uv:[uvNorm[0] * R, uvNorm[1] * R, uvNorm[2] * R, uvNorm[3] * R], texture:idx === undefined ? -1 : idx };
+        if(face.rotation) nf.rotation = face.rotation;
+        if(face.cullface) nf.cullface = face.cullface;
+        faceObj[dir] = nf;
+      });
+      const out = {
+        name:el.name || 'cube',
+        from:[from[0] + dx, from[1], from[2] + dz],
+        to:[to[0] + dx, to[1], to[2] + dz],
+        origin:Array.isArray(el.origin) ? el.origin.slice() : [8, 8, 8],
+        inflate:+el.inflate || 0,
+        faces:faceObj
+      };
+      if(Array.isArray(el.rotation)) out.rotation = el.rotation.slice();
+      else if(el.rotation && typeof el.rotation === 'object'){
+        const a = +el.rotation.angle || 0;
+        const axis = String(el.rotation.axis || 'y').toLowerCase();
+        out.rotation = [axis === 'x' ? a : 0, axis === 'y' ? a : 0, axis === 'z' ? a : 0];
+        out.rescale = !!el.rotation.rescale;
+        if(Array.isArray(el.rotation.origin)) out.origin = el.rotation.origin.slice();
+      }
+      return out;
+    });
+    if(!elements.length) return null;
+    texList.push({ name:'__missing.png', id:String(texList.length), uuid:'place-missing', source:missingTexture() });
+    const missingIdx = texList.length - 1;
+    elements.forEach(el => Object.values(el.faces).forEach(f => { if(f.texture < 0) f.texture = missingIdx; }));
+    return {
+      role:'place',
+      raw:{
+        meta:{ format_version:'4.10', model_format:'java_block', box_uv:false },
+        name:(f.id || 'block') + '_place_' + (branch.label || 'b') + (anyCt ? '_ct' : ''),
+        resolution:{ width:R, height:R },
+        elements,
+        outliner:[{ name:(f.id || 'block') + ' · place', origin:[8 + dx, 8, 8 + dz],
+          rotation:[0, k * 90, 0], children:elements.map((_, i) => i) }],
+        textures:texList
+      }
+    };
+  }
   function normalizeAssetPath(p){
     const out = [];
     String(p || '').replace(/\\/g, '/').split('/').forEach(seg => {
@@ -1722,8 +1933,15 @@ const PWModelView = (() => {
 
   async function renderFamily3D(f, branch){
     if(previewView3d){ try{ previewView3d.destroy(); }catch(_){} previewView3d = null; }
-    const cv = $('#preview3d');
-    if(!cv) return;
+    /* 空状态时把 canvas 换成了提示文案，下次渲染要把它恢复回来 */
+    let cv = $('#preview3d');
+    if(!cv){
+      const wrap = $('#previewWrap');
+      if(!wrap) return;
+      wrap.innerHTML = '<canvas id="preview3d"></canvas>';
+      cv = $('#preview3d');
+      if(!cv) return;
+    }
     if(!branch){
       cv.parentElement.innerHTML = '<div class="preview-empty">没有选中的模型分支。</div>';
       return;
@@ -1763,41 +1981,39 @@ const PWModelView = (() => {
     if(!parts.length) return;
     previewCtx = { f, branch };
 
-    /* ---- 放置板模式：每格可以放不同的分支 ---- */
+    /* ---- 放置板：每格只标「有没有方块」，分支由 blockstate 规则 + 邻居自动算 ---- */
     if(placeBoard.active && (f.branches || []).length){
-      const BW = Math.max(1, Math.min(6, placeBoard.w | 0));
-      const BH = Math.max(1, Math.min(6, placeBoard.h | 0));
-      if(!Array.isArray(placeBoard.cells) || placeBoard.cells.length !== BW * BH){
-        placeBoard.cells = new Array(BW * BH).fill(null);
-      }
-      /* 收集用到的分支，把它们引用的纹理一起准备好 */
+      const plan = boardPlan();
+      if(!plan) return;
+      const BW = plan.BW, BH = plan.BH, cells = plan.cells;
       const needPaths = new Set();
       let placed = 0;
-      for(let i = 0; i < placeBoard.cells.length; i++){
-        const bid = placeBoard.cells[i];
-        if(!bid) continue;
-        const b = (f.branches || []).find(x => x.id === bid);
-        if(!b || !b.elements || !b.elements.length) continue;
+      cells.forEach(c => {
+        if(!c) return;
         placed++;
-        branchTexturePaths(b).forEach(p => needPaths.add(p));
-      }
+        c.parts.forEach(x => { if(x.b) branchTexturePaths(x.b).forEach(p => needPaths.add(p)); });
+      });
       if(needPaths.size) await ensurePreviewTextures(f, [...needPaths]);
+      await ensureCtTables(f, needPaths);
       if(token !== previewToken) return;
       parts.length = 0;
       for(let iz = 0; iz < BH; iz++){
         for(let ix = 0; ix < BW; ix++){
-          const bid = placeBoard.cells[iz * BW + ix];
-          if(!bid) continue;
-          const b = (f.branches || []).find(x => x.id === bid);
-          if(!b || !b.elements || !b.elements.length) continue;
-          const each = buildPreviewPart(f, b, b.elements, 'place');
-          parts.push(shiftPart(each, ix * 16, 0, iz * 16));
+          const c = cells[iz * BW + ix];
+          if(!c) continue;
+          c.parts.forEach(function(x){
+            const b = x.b;
+            if(!b || !b.elements || !b.elements.length) return;
+            const one = buildPlaceCellPart(f, b, c.nb, ix * 16, iz * 16, x.ry | 0);
+            if(one) parts.push(one);
+          });
         }
       }
       if(!placed){
-        cv.parentElement.innerHTML = '<div class="preview-empty">放置板是空的：先在下面选一个分支，再点网格里的格子放上去。</div>';
+        cv.parentElement.innerHTML = '<div class="preview-empty">放置板是空的：点格子放一个方块，程序会按 4 邻居自动选模型。</div>';
         return;
       }
+      renderPlaceGrid();
       try{
         previewView3d = PWModelView.render(cv, { parts }, {
           angle:0,
@@ -2147,28 +2363,388 @@ const PWModelView = (() => {
     exportStructure(btn);
   });
   /* ---------------- 放置板 ---------------- */
+  /* 格子里的模型短名：把 single_/middle_ 这类竖向位置前缀去掉，window_NE 压成 窗NE，
+     这样 2×2 四个角在一眼之下就能分辨（不会被截断成同一个 single_win）。 */
   function placeShortLabel(b){
     if(!b) return '';
-    let s = String(b.label || b.id || '');
-    s = s.replace(/^block[_-]?/i, '').replace(/^(middle|top|bottom|single)_?/i, function(m){ return m; });
-    return s.length > 10 ? s.slice(0, 10) : s;
+    let s = String(b.key || b.label || b.id || '').split('/').pop();
+    s = s.replace(/^block_/i, '').replace(/^(single|middle|top|bottom)_/i, '');
+    s = s.replace(/^window$/i, '窗').replace(/^window_(n|s|e|w|ne|nw|se|sw)$/i, (m, d) => '窗' + d.toUpperCase());
+    s = s.replace(/^plain$/i, '素');
+    return s.length > 12 ? s.slice(0, 12) : s;
+  }
+  /* ---------------- 自动连接：blockstate 规则 → 每格模型 ----------------
+     放置板每格只存「有没有方块」。这里把邻居拼成一个 blockstate 属性对象，
+     按 blockstate 的 variants / multipart 规则查出该用哪个模型，
+     再映射到分支去渲染；查不到就回退到当前选中的分支，保证不崩。
+     ------------------------------------------------------------------ */
+  const HORIZ_DIRS = ['north','south','east','west'];
+  const modelSideCache = new Map();
+  /* 模型的「墙面集合」：某个方向上有贴到方块边界的 cuboid 且覆盖≥35% 该面，就算这面有墙。
+     用几何而不是名字判断，rule 表换别的方块也能用。 */
+  function modelSides(modelKey){
+    const key = normModelRef(modelKey);
+    if(modelSideCache.has(key)) return modelSideCache.get(key);
+    const g = resolveModelGeometry(key);
+    const sides = new Set();
+    const cfg = {
+      north:{ ax:2, lo:true,  span:[0,1] },
+      south:{ ax:2, lo:false, span:[0,1] },
+      west: { ax:0, lo:true,  span:[2,1] },
+      east: { ax:0, lo:false, span:[2,1] },
+      up:   { ax:1, lo:false, span:[0,2] },
+      down: { ax:1, lo:true,  span:[0,2] }
+    };
+    (g.elements || []).forEach(el => {
+      const from = Array.isArray(el.from) ? el.from : [0,0,0];
+      const to = Array.isArray(el.to) ? el.to : [16,16,16];
+      Object.keys(cfg).forEach(dir => {
+        const c = cfg[dir];
+        const v = c.lo ? from[c.ax] : to[c.ax];
+        if(c.lo ? v > 1.01 : v < 14.99) return;
+        const a = Math.max(0, to[c.span[0]] - from[c.span[0]]);
+        const b = Math.max(0, to[c.span[1]] - from[c.span[1]]);
+        if(a * b >= 256 * 0.35) sides.add(dir);
+      });
+    });
+    modelSideCache.set(key, sides);
+    return sides;
+  }
+  /* 枚举属性（shape 之类）里，取值为 value 的那条规则用的模型 */
+  function modelForValue(f, prop, value){
+    const rules = f.rules;
+    if(!rules) return '';
+    for(const e of rules.entries){
+      const w = e.when;
+      if(!w || w[prop] == null) continue;
+      const list = Array.isArray(w[prop]) ? w[prop] : [w[prop]];
+      if(list.some(x => String(x) === String(value)) && e.models && e.models[0]) return e.models[0].model;
+    }
+    return '';
+  }
+  /* 枚举属性怎么定值：按「暴露面集合」去比每个取值模型的墙面集合
+     1) 完全吻合的直接用；2) 否则取能盖住全部暴露面、多余墙最少的（别往邻居里画墙）；
+     3) 再不行取违规最少的。同分时优先带窗（window）的取值。 */
+  function pickEnumValue(f, prop, dom, nb){
+    const list = (dom || []).filter(v => v !== 'true' && v !== 'false');
+    if(list.length < 2) return null;
+    const exposed = HORIZ_DIRS.filter(d => !nb[d]);
+    const scored = [];
+    for(const v of list){
+      const model = modelForValue(f, prop, v);
+      if(!model) continue;
+      const sides = [...modelSides(model)].filter(d => HORIZ_DIRS.includes(d));
+      const extra = sides.filter(d => exposed.indexOf(d) < 0).length;
+      const miss = exposed.filter(d => sides.indexOf(d) < 0).length;
+      scored.push({ v, extra, miss, walls:sides.length, win:/window/i.test(v) ? 1 : 0 });
+    }
+    if(!scored.length) return null;
+    const rank = (a, b) => (a.extra - b.extra) || (a.miss - b.miss) || (b.win - a.win) || (a.walls - b.walls);
+    const exact = scored.filter(s => !s.extra && !s.miss);
+    if(exact.length) return exact.sort(rank)[0].v;
+    const sup = scored.filter(s => !s.miss);
+    if(sup.length) return sup.sort(rank)[0].v;
+    return scored.sort(rank)[0].v;
+  }
+  /* 邻居 → blockstate 属性对象 */
+  function computeCellState(f, nb){
+    const rules = f && f.rules;
+    if(!rules || !rules.props.length) return null;
+    const state = {};
+    for(const name of rules.props){
+      /* top/bottom 是「我是不是这一竖列的最上/最下一块」：上面没方块才是 top */
+      if(name === 'top'){ state[name] = nb.up ? 'false' : 'true'; continue; }
+      if(name === 'bottom'){ state[name] = nb.down ? 'false' : 'true'; continue; }
+      if(HORIZ_DIRS.includes(name) || name === 'up' || name === 'down'){
+        state[name] = nb[name] ? 'true' : 'false';
+        continue;
+      }
+      /* 连接类布尔属性：north_connected / connected_north / has_north */
+      let m = /^(north|south|east|west|up|down)_(connected|connection|linked)$/.exec(name)
+        || /^(is|has|connected|connect)_(north|south|east|west|up|down)$/.exec(name);
+      if(m){
+        const dir = /^(north|south|east|west|up|down)$/.test(m[1]) ? m[1] : m[2];
+        state[name] = nb[dir] ? 'true' : 'false';
+        continue;
+      }
+      const dom = rules.domain[name] || [];
+      const picked = pickEnumValue(f, name, dom, nb);
+      if(picked != null){ state[name] = picked; continue; }
+      state[name] = dom[0];
+    }
+    return state;
+  }
+  /* 属性对象 → 命中的规则 → 分支列表（multipart 可能命中多条，要全部画） */
+  function autoBranchesFor(f, nb){
+    const state = computeCellState(f, nb);
+    if(!state) return null;
+    const rules = f.rules;
+    const models = [];
+    for(const e of (rules.entries || [])){
+      if(!matchWhen(e.when, state)) continue;
+      (e.models || []).forEach(m => models.push(m));
+      if(rules.kind === 'variants') break;
+    }
+    if(!models.length) return null;
+    const out = [];
+    models.forEach(m => {
+      const b = branchForModel(f, m.model);
+      if(b && !out.some(x => x.b === b)) out.push({ b, rx:+m.x || 0, ry:+m.y || 0 });
+    });
+    return out.length ? out : null;
+  }
+  function branchForModel(f, modelKey){
+    const key = normModelRef(modelKey);
+    const list = f.branches || [];
+    return list.find(b => b.key === key)
+      || list.find(b => b.key && (b.key === key || b.key.endsWith('/' + key) || key.endsWith('/' + b.key)))
+      || null;
+  }
+  function placeSize(){
+    return [
+      Math.max(1, Math.min(6, placeBoard.w | 0)),
+      Math.max(1, Math.min(6, placeBoard.h | 0))
+    ];
+  }
+  function boardNeighbours(BW, BH, ix, iz){
+    const on = (x, z) => (x >= 0 && x < BW && z >= 0 && z < BH) ? (placeBoard.cells[z * BW + x] != null) : false;
+    return {
+      north:on(ix, iz - 1), south:on(ix, iz + 1),
+      west:on(ix - 1, iz), east:on(ix + 1, iz),
+      up:false, down:false,
+      /* 8 邻居也备着，将来给需要斜角的方块用 */
+      ne:on(ix + 1, iz - 1), nw:on(ix - 1, iz - 1), se:on(ix + 1, iz + 1), sw:on(ix - 1, iz + 1)
+    };
+  }
+  /* 放置板 → 每格该画哪些分支 */
+  function boardPlan(){
+    const f = current;
+    if(!f) return null;
+    const [BW, BH] = placeSize();
+    if(!Array.isArray(placeBoard.cells) || placeBoard.cells.length !== BW * BH){
+      placeBoard.cells = new Array(BW * BH).fill(null);
+    }
+    const list = f.branches || [];
+    const cur = list.find(b => b.id === currentBranchId) || list[0] || null;
+    const autoOk = autoConnectSupported(f);
+    const cells = new Array(BW * BH).fill(null);
+    for(let iz = 0; iz < BH; iz++){
+      for(let ix = 0; ix < BW; ix++){
+        const i = iz * BW + ix;
+        if(placeBoard.cells[i] == null) continue;
+        const nb = boardNeighbours(BW, BH, ix, iz);
+        let parts = null, source = '';
+        if(typeof placeBoard.cells[i] === 'string'){
+          const b = list.find(x => x.id === placeBoard.cells[i]);
+          if(b){ parts = [{ b, rx:0, ry:0 }]; source = 'manual'; }
+        }
+        if(!parts && placeBoard.auto && autoOk){
+          const auto = autoBranchesFor(f, nb);
+          if(auto){ parts = auto; source = 'auto'; }
+        }
+        if(!parts && cur){ parts = [{ b:cur, rx:0, ry:0 }]; source = placeBoard.auto ? 'fallback' : 'current'; }
+        if(!parts && list[0]){ parts = [{ b:list[0], rx:0, ry:0 }]; source = 'fallback'; }
+        if(parts) cells[i] = { nb, parts, source };
+      }
+    }
+    return { f, BW, BH, cells, cur };
+  }
+  /* 这条 blockstate 规则能不能真的算出来（用于提示） */
+  function autoConnectSupported(f){
+    const rules = f && f.rules;
+    if(!rules || !rules.entries.length) return false;
+    if(!rules.props.some(p => HORIZ_DIRS.includes(p) || p === 'top' || p === 'bottom' ||
+        /window|shape|corner|side/i.test(p) ||
+        /^(north|south|east|west|up|down)_(connected|connection|linked)$/.test(p) ||
+        /^(is|has|connected|connect)_(north|south|east|west|up|down)$/.test(p))) return false;
+    return rules.props.length > 0;
   }
   function renderPlaceGrid(){
     const box = $('#pvPlaceGrid');
     if(!box) return;
-    const BW = Math.max(1, Math.min(6, placeBoard.w | 0));
-    const BH = Math.max(1, Math.min(6, placeBoard.h | 0));
-    if(!Array.isArray(placeBoard.cells) || placeBoard.cells.length !== BW * BH){
-      placeBoard.cells = new Array(BW * BH).fill(null);
-    }
-    const branches = (current && current.branches) || [];
-    box.style.gridTemplateColumns = 'repeat(' + BW + ', 1fr)';
-    box.innerHTML = placeBoard.cells.map(function(bid, i){
-      const b = bid ? branches.find(function(x){ return x.id === bid; }) : null;
-      return '<button type="button" class="place-cell' + (b ? ' on' : '') + '" data-cell="' + i + '">' +
-        escapeHtml(b ? placeShortLabel(b) : '空') + '</button>';
+    const plan = boardPlan();
+    if(!plan){ box.innerHTML = ''; return; }
+    box.style.gridTemplateColumns = 'repeat(' + plan.BW + ', 1fr)';
+    box.innerHTML = plan.cells.map(function(c, i){
+      if(!c) return '<button type="button" class="place-cell" data-cell="' + i + '"><b>空</b><i>' +
+        (placeBoard.auto ? '点一下放方块' : '当前分支') + '</i></button>';
+      const cls = 'place-cell on' + (c.source === 'manual' ? ' manual' : '');
+      const b = c.parts[0] && c.parts[0].b;
+      const sub = (c.source === 'manual' ? '手动 · ' : c.source === 'fallback' ? '回退 · ' : '') + placeShortLabel(b);
+      return '<button type="button" class="' + cls + '" data-cell="' + i + '" title="' +
+        escapeHtml((c.source === 'manual' ? '手动指定分支' : c.source === 'fallback' ? '规则没覆盖到，回退到当前分支' : '自动算出') +
+          '：' + c.parts.map(x => (x.b && (x.b.label || x.b.key)) || '').join(' + ')) + '">' +
+        '<b>■ 方块</b><i>' + escapeHtml(sub) + '</i></button>';
     }).join('');
   }
+
+  /* ---------------- 连接纹理（CT 图集）----------------
+     Create 把 fluid_tank_connected.png 这类 4×4 图集当「按邻居取格子」用：
+     每一格 16×16 的四个边要么带边框（表示这边不连），要么不带（表示纹理继续）。
+     这里不写死表，直接把图集按「列=左右连接 / 行=上下连接」投票算出来：
+     行列各 4 种状态 × 上下各 4 种状态 = 4×4 正好 16 格。 */
+  const ctTables = new Map();
+  const FACE_UV_AXES = {
+    north:{ uLow:'east',  uHigh:'west',  vLow:'up',    vHigh:'down' },
+    south:{ uLow:'west',  uHigh:'east',  vLow:'up',    vHigh:'down' },
+    west: { uLow:'north', uHigh:'south', vLow:'up',    vHigh:'down' },
+    east: { uLow:'south', uHigh:'north', vLow:'up',    vHigh:'down' },
+    up:   { uLow:'west',  uHigh:'east',  vLow:'north', vHigh:'south' },
+    down: { uLow:'west',  uHigh:'east',  vLow:'south', vHigh:'north' }
+  };
+  function ctAtlasPath(p){
+    if(!p) return '';
+    const a = String(p).replace(/\.png$/i, '_connected.png');
+    return createTextureIndex.has(a) ? a : '';
+  }
+  function splitBorder(vals){
+    const nums = vals.filter(v => v === v);
+    if(!nums.length) return vals.map(() => false);
+    const lo0 = Math.min.apply(null, nums), hi0 = Math.max.apply(null, nums);
+    if(hi0 - lo0 < 1.5) return vals.map(() => false);
+    let lo = lo0, hi = hi0;
+    for(let i = 0; i < 16; i++){
+      const cut = (lo + hi) / 2;
+      const a = nums.filter(v => v <= cut), b = nums.filter(v => v > cut);
+      if(!a.length || !b.length) break;
+      lo = a.reduce((s, v) => s + v, 0) / a.length;
+      hi = b.reduce((s, v) => s + v, 0) / b.length;
+    }
+    const cut = (lo + hi) / 2;
+    return vals.map(v => v <= cut);
+  }
+  function buildCtTable(atlasImg, baseImg){
+    const AW = atlasImg.naturalWidth || atlasImg.width;
+    if(!AW || AW !== (atlasImg.naturalHeight || atlasImg.height) || AW % 16) return null;
+    const grid = Math.round(AW / 16);
+    if(grid < 2 || grid > 8) return null;
+    const S = grid * 16;
+    const cm = document.createElement('canvas'); cm.width = cm.height = S;
+    const gm = cm.getContext('2d'); gm.imageSmoothingEnabled = false;
+    gm.drawImage(atlasImg, 0, 0, S, S);
+    const cb = document.createElement('canvas'); cb.width = cb.height = 16;
+    const gb = cb.getContext('2d'); gb.imageSmoothingEnabled = false;
+    gb.drawImage(baseImg, 0, 0, 16, 16);
+    let A, B;
+    try{ A = gm.getImageData(0, 0, S, S).data; B = gb.getImageData(0, 0, 16, 16).data; }catch(_){ return null; }
+    const lum = d => d[0] * .299 + d[1] * .587 + d[2] * .114;
+    const bN = [], bS = [], bE = [], bW = [];
+    for(let x = 0; x < 16; x++){ bN.push(lum(B.slice((0 * 16 + x) * 4, (0 * 16 + x) * 4 + 4))); bS.push(lum(B.slice((15 * 16 + x) * 4, (15 * 16 + x) * 4 + 4))); }
+    for(let y = 0; y < 16; y++){ bW.push(lum(B.slice((y * 16 + 0) * 4, (y * 16 + 0) * 4 + 4))); bE.push(lum(B.slice((y * 16 + 15) * 4, (y * 16 + 15) * 4 + 4))); }
+    const dTop = [], dBot = [], dLeft = [], dRight = [], empty = [];
+    for(let ty = 0; ty < grid; ty++){
+      for(let tx = 0; tx < grid; tx++){
+        const ox = tx * 16, oy = ty * 16;
+        let t = 0, b = 0, l = 0, r = 0;
+        let opaque = 0;
+        for(let yy = 0; yy < 16; yy++) for(let xx = 0; xx < 16; xx++){
+          if(A[((oy + yy) * S + ox + xx) * 4 + 3] > 0) opaque++;
+        }
+        empty[ty * grid + tx] = opaque === 0;
+        for(let i = 0; i < 16; i++){
+          t += Math.abs(lum(A.slice(((oy + 0) * S + ox + i) * 4, ((oy + 0) * S + ox + i) * 4 + 4)) - bN[i]);
+          b += Math.abs(lum(A.slice(((oy + 15) * S + ox + i) * 4, ((oy + 15) * S + ox + i) * 4 + 4)) - bS[i]);
+          l += Math.abs(lum(A.slice(((oy + i) * S + ox + 0) * 4, ((oy + i) * S + ox + 0) * 4 + 4)) - bW[i]);
+          r += Math.abs(lum(A.slice(((oy + i) * S + ox + 15) * 4, ((oy + i) * S + ox + 15) * 4 + 4)) - bE[i]);
+        }
+        const k = ty * grid + tx;
+        dTop[k] = t / 16; dBot[k] = b / 16; dLeft[k] = l / 16; dRight[k] = r / 16;
+      }
+    }
+    const colMean = arr => {
+      const out = [];
+      for(let tx = 0; tx < grid; tx++){
+        let s = 0;
+        for(let ty = 0; ty < grid; ty++) s += arr[ty * grid + tx];
+        out.push(s / grid);
+      }
+      return out;
+    };
+    const rowMean = arr => {
+      const out = [];
+      for(let ty = 0; ty < grid; ty++){
+        let s = 0;
+        for(let tx = 0; tx < grid; tx++) s += arr[ty * grid + tx];
+        out.push(s / grid);
+      }
+      return out;
+    };
+    /* 两种排布：
+       product   —— 4×4 全是 (左右 4 态) × (上下 4 态) 的乘积表（fluid_tank_connected.png）
+       nineslice —— 3×3 九宫格 + 左下角一格「四面全断」，其余格子透明
+                    （fluid_tank_top/inner_connected.png）。靠透明格子的分布认出来。 */
+    let layout = 'product';
+    if(grid === 4 && !empty[3 * grid + 0]){
+      let leftCol = true, bottomRow = true;
+      for(let ty = 0; ty < 3; ty++) if(!empty[ty * grid]) leftCol = false;
+      for(let tx = 1; tx < 4; tx++) if(!empty[3 * grid + tx]) bottomRow = false;
+      if(leftCol && bottomRow) layout = 'nineslice';
+    }
+    return {
+      grid, layout, empty,
+      leftB:splitBorder(colMean(dLeft)),
+      rightB:splitBorder(colMean(dRight)),
+      topB:splitBorder(rowMean(dTop)),
+      bottomB:splitBorder(rowMean(dBot))
+    };
+  }
+  /* 沿一个轴（列或行）挑索引：两个边框标志都对上最好，对不全就取最接近的 */
+  function ctTileAxis(flagA, flagB, wantA, wantB){
+    let best = 0, bestScore = -1;
+    for(let i = 0; i < flagA.length; i++){
+      const score = (flagA[i] === wantA ? 2 : 0) + (flagB[i] === wantB ? 2 : 0);
+      if(score > bestScore){ bestScore = score; best = i; }
+      if(score === 4) break;
+    }
+    return best;
+  }
+  /* 某一面该取图集里的哪一格：把「这条边有没有邻居」翻译成「这条边要不要边框」。 */
+  function ctTileFor(tbl, nb, dir){
+    const ax = FACE_UV_AXES[dir];
+    if(!tbl || !ax) return null;
+    const nT = !nb[ax.vLow], nB = !nb[ax.vHigh];
+    const nL = !nb[ax.uLow], nR = !nb[ax.uHigh];
+    let tile;
+    if(tbl.layout === 'nineslice'){
+      /* 九宫格没有「上下都断开」这种横带格子，只能退回四面全断那一格 */
+      if(nT && nB) return { col:0, row:3 };
+      const col = (nL && nR) ? -1 : nL ? 1 : nR ? 3 : 2;
+      const row = nT ? 0 : nB ? 2 : 1;
+      if(col < 0) return { col:0, row:3 };
+      tile = { col, row };
+    }else{
+      tile = {
+        col:ctTileAxis(tbl.leftB, tbl.rightB, nL, nR),
+        row:ctTileAxis(tbl.topB, tbl.bottomB, nT, nB)
+      };
+    }
+    if(tbl.empty && tbl.empty[tile.row * tbl.grid + tile.col]) return null;
+    return tile;
+  }
+  async function ensureCtTables(f, paths){
+    const want = [];
+    [...(paths || [])].forEach(p => {
+      const ap = ctAtlasPath(p);
+      if(ap && !ctTables.has(ap)) want.push([p, ap]);
+    });
+    if(!want.length) return;
+    await ensurePreviewTextures(f, want.map(x => x[1]));
+    for(const [basePath, atlasPath] of want){
+      if(ctTables.has(atlasPath)) continue;
+      let tbl = null;
+      try{
+        const atlasData = vanillaTexCache.get(atlasPath) || getPreviewTexData(f, atlasPath);
+        const baseData = vanillaTexCache.get(basePath) || getPreviewTexData(f, basePath);
+        if(atlasData && baseData){
+          const atlasImg = await imageOf(atlasData);
+          const baseImg = await imageOf(baseData);
+          tbl = buildCtTable(atlasImg, baseImg) || null;
+        }
+      }catch(_){ tbl = null; }
+      ctTables.set(atlasPath, tbl);
+    }
+  }
+
   function repaintPlacePreview(){
     if(previewCtx && previewCtx.f){
       Promise.resolve().then(function(){ return renderFamily3D(previewCtx.f, previewCtx.branch); }).catch(function(){});
@@ -2188,13 +2764,17 @@ const PWModelView = (() => {
     repaintPlacePreview();
   });
 
-  /* 放置板：开关 / 宽高 / 格子点击 */
+  /* 放置板：开关 / 宽高 / 自动连接 */
   document.addEventListener('change', function(e){
     const id = e.target && e.target.id;
     if(id === 'pvPlaceMode'){
       placeBoard.active = !!e.target.checked;
       const panel = $('#pvPlacePanel');
       if(panel) panel.style.display = placeBoard.active ? '' : 'none';
+      renderPlaceGrid();
+      repaintPlacePreview();
+    }else if(id === 'pvPlaceAuto'){
+      placeBoard.auto = !!e.target.checked;
       renderPlaceGrid();
       repaintPlacePreview();
     }else if(id === 'pvPlaceW' || id === 'pvPlaceH'){
@@ -2205,17 +2785,32 @@ const PWModelView = (() => {
       repaintPlacePreview();
     }
   });
+  /* 格子点击：空 → 有方块；再点 → 清空。分支交给自动连接算。 */
   document.addEventListener('click', function(e){
     const cell = (e.target && e.target.closest) ? e.target.closest('[data-cell]') : null;
     if(!cell) return;
     const i = parseInt(cell.getAttribute('data-cell'), 10);
     if(!isFinite(i) || i < 0) return;
     if(!Array.isArray(placeBoard.cells)) return;
+    placeBoard.cells[i] = (placeBoard.cells[i] != null) ? null : true;
+    renderPlaceGrid();
+    repaintPlacePreview();
+  });
+  /* 右键 = 把当前选中的分支手动钉在这一格上（覆盖自动结果），再右键取消覆盖 */
+  document.addEventListener('contextmenu', function(e){
+    const cell = (e.target && e.target.closest) ? e.target.closest('[data-cell]') : null;
+    if(!cell) return;
+    if(!placeBoard.active) return;
+    e.preventDefault();
+    const i = parseInt(cell.getAttribute('data-cell'), 10);
+    if(!isFinite(i) || i < 0) return;
+    if(!Array.isArray(placeBoard.cells)) return;
     const list = (current && current.branches) || [];
     const pickId = currentBranchId || (list[0] && list[0].id) || '';
     if(!pickId) return;
-    /* 同格再点一次 = 清空；否则用当前选中的分支填进去 */
-    placeBoard.cells[i] = (placeBoard.cells[i] === pickId) ? null : pickId;
+    const cur = placeBoard.cells[i];
+    if(cur === pickId) placeBoard.cells[i] = true;
+    else placeBoard.cells[i] = pickId;
     renderPlaceGrid();
     repaintPlacePreview();
   });
@@ -2237,10 +2832,10 @@ const PWModelView = (() => {
     const branchTabs = branches.length ? `<div class="branch-tabs">${branches.map(b => `<button class="branch-tab${b.id === currentBranchId ? ' on' : ''}" data-branch="${escapeHtml(b.id)}">${escapeHtml(b.label)}${b.kind === 'obj' ? '<i>OBJ</i>' : b.kind === 'partial' ? '<i>partial</i>' : ''}</button>`).join('')}</div>` : '';
     let preview;
     if(branch && branch.kind === 'obj'){
-      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">先在上面选一个分支，再点格子把它放上去；再点一次同一格就清空。这张网格就是 CT 方块拼起来的俯视图。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
+      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">点格子 = 放一个方块，再点一次清空；每格用哪个模型由 blockstate 规则按 4 邻居自动算（上面显示的就是算出来的分支），右键可手动钉住当前分支。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
         <div class="preview-row">
           <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
-          <span id="pvPlaceBox" title="在网格上摆不同的分支，看整体组装效果"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"></span>
+          <span id="pvPlaceBox" title="放置板：点格子标记有方块，每个方块用哪个模型由 blockstate 规则 + 4 邻居自动算（右键 = 手动钉住当前分支）"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"><label class="chk" title="关掉后每格都用当前选中的分支平铺（旧的摆放方式）"><input type="checkbox" id="pvPlaceAuto"${placeBoard.auto ? ' checked' : ''}>自动连接</label></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">OBJ / MTL · 只读几何预览</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
           <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
@@ -2249,10 +2844,10 @@ const PWModelView = (() => {
           <button class="btn sm" data-preview-expand>放大</button>
         </div>`;
     }else if(branch && branch.elements.length){
-      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">先在上面选一个分支，再点格子把它放上去；再点一次同一格就清空。这张网格就是 CT 方块拼起来的俯视图。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
+      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">点格子 = 放一个方块，再点一次清空；每格用哪个模型由 blockstate 规则按 4 邻居自动算（上面显示的就是算出来的分支），右键可手动钉住当前分支。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
         <div class="preview-row">
           <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
-          <span id="pvPlaceBox" title="在网格上摆不同的分支，看整体组装效果"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"></span>
+          <span id="pvPlaceBox" title="放置板：点格子标记有方块，每个方块用哪个模型由 blockstate 规则 + 4 邻居自动算（右键 = 手动钉住当前分支）"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"><label class="chk" title="关掉后每格都用当前选中的分支平铺（旧的摆放方式）"><input type="checkbox" id="pvPlaceAuto"${placeBoard.auto ? ' checked' : ''}>自动连接</label></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">当前分支按静态模型显示</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
           <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
@@ -2687,6 +3282,46 @@ const PWModelView = (() => {
       if(storedMode) await persistCurrentCard(true);
       else toast('已替换纹理：' + t.name + '（当前会话）');
     }catch(err){ toast('替换失败：' + err.message); }
+  };
+
+  /* ---------------- 调试 / 自动化测试钩子 ----------------
+     只读地暴露「规则表 / 每格算出来的属性 / CT 图集映射」，方便在无宿主环境里验证
+     自动连接到底算成了什么；不改变任何渲染行为。 */
+  window.__ctDebug = {
+    families:() => families,
+    current:() => current,
+    family:id => families.find(x => x.id === id) || null,
+    rules:id => { const f = families.find(x => x.id === id); return f ? f.rules : null; },
+    state:(id, nb) => { const f = families.find(x => x.id === id); return f ? computeCellState(f, nb) : null; },
+    models:(id, nb) => {
+      const f = families.find(x => x.id === id);
+      const auto = f ? autoBranchesFor(f, nb) : null;
+      return auto ? auto.map(x => ({ branch:x.b.id, ry:x.ry })) : null;
+    },
+    autoOk:id => { const f = families.find(x => x.id === id); return f ? autoConnectSupported(f) : false; },
+    sides:modelKey => [...modelSides(modelKey)],
+    ctTable:p => {
+      const ap = ctAtlasPath(p);
+      const t = ap ? ctTables.get(ap) : null;
+      return t ? { atlas:ap, grid:t.grid, layout:t.layout, empty:t.empty.map(v => v ? 1 : 0),
+        leftB:t.leftB, rightB:t.rightB, topB:t.topB, bottomB:t.bottomB } : null;
+    },
+    setBoard:(w, h, cells, auto) => {
+      placeBoard.w = w; placeBoard.h = h;
+      placeBoard.cells = cells.slice();
+      placeBoard.active = true;
+      if(auto != null) placeBoard.auto = !!auto;
+      renderPlaceGrid();
+      return repaintPlacePreview();
+    },
+    plan:() => {
+      const p = boardPlan();
+      if(!p) return null;
+      return p.cells.map(c => c ? { source:c.source, nb:c.nb, parts:c.parts.map(x => x.b && x.b.key) } : null);
+    },
+    select:id => { const f = families.find(x => x.id === id); return f ? selectFamily(f) : null; },
+    pickBranch:id => { currentBranchId = id; },
+    canvas:() => { const c = document.querySelector('#preview3d'); return c ? c.toDataURL('image/png') : null; }
   };
 })();
 </script>
