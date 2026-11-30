@@ -1871,6 +1871,98 @@ const PWModelView = (() => {
     if(btn) btn.textContent = wrap.classList.contains('expanded') ? '还原' : '放大';
     setTimeout(redrawPreview3D, 80);
   }
+  /* ---------------- 拼接结构导出（.litematic） ----------------
+     宿主页面加载了 src/shell/structure-nbt.js 时才存在 window.PWStructure；
+     老版本页面拿不到时只提示、不抛错。 */
+  function structureApi(){
+    try{
+      const api = window.PWStructure;
+      if(api && typeof api.writeLitematic === 'function') return api;
+    }catch(_){}
+    return null;
+  }
+  function clampGrid(v){
+    const n = parseInt(v, 10);
+    return Math.max(1, Math.min(3, isFinite(n) ? n : 1));
+  }
+  /* 点导出时以输入框为准（改完数字没失焦也拿得到），并回写 previewGrid */
+  function readGridForExport(){
+    const read = sel => {
+      const el = document.querySelector(sel);
+      return el ? clampGrid(el.value) : null;
+    };
+    const gx = read('#pvGx'), gy = read('#pvGy'), gz = read('#pvGz');
+    if(gx != null && gy != null && gz != null) previewGrid = [gx, gy, gz];
+    return [clampGrid(previewGrid[0]), clampGrid(previewGrid[1]), clampGrid(previewGrid[2])];
+  }
+  function exportGridActive(){
+    return (previewGrid[0] | 0) > 1 || (previewGrid[1] | 0) > 1 || (previewGrid[2] | 0) > 1;
+  }
+  /* 拼接尺寸全为 1 时藏起导出按钮（.btn 自带 display:inline-flex，只能走行内样式） */
+  function syncStructureButton(){
+    const on = exportGridActive();
+    document.querySelectorAll('[data-preview-structure]').forEach(btn => {
+      btn.style.display = on ? '' : 'none';
+    });
+  }
+  function safeFileName(s){
+    return String(s == null ? '' : s)
+      .replace(/[\\/:*?"<>|\r\n\t]+/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'structure';
+  }
+  function downloadBytes(bytes, fileName){
+    const blob = new Blob([bytes], { type:'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      try{ URL.revokeObjectURL(url); }catch(_){}
+      if(a.parentNode) a.parentNode.removeChild(a);
+    }, 1500);
+  }
+  async function exportStructure(btn){
+    const f = current || (previewCtx && previewCtx.f) || null;
+    if(!f || !f.id){ toast('先选一个方块族，再导出拼接结构'); return; }
+    const api = structureApi();
+    if(!api){ toast('当前页面没有 PWStructure（structure-nbt.js 未加载），无法导出 .litematic'); return; }
+    const size = readGridForExport();
+    const volume = size[0] * size[1] * size[2];
+    const rawId = String(f.id).trim();
+    /* 族 id 自带命名空间就用它，否则补 create: */
+    const blockName = rawId.indexOf(':') >= 0 ? rawId : 'create:' + rawId;
+    /* 0 = air，1 = 目标方块：整块 N×M×K 全铺满，不留空气 */
+    const blocks = new Uint32Array(volume);
+    blocks.fill(1);
+    const fileName = safeFileName(rawId + '_' + size.join('x')) + '.litematic';
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '导出中…';
+    try{
+      const bytes = await api.writeLitematic({
+        name: (f.zhName || f.id) + ' ' + size.join('×'),
+        author: 'Pixel Workshop',
+        description: 'Pixel Workshop 拼接预览导出 · ' + blockName + ' · ' + size.join('×'),
+        size,
+        palette: ['minecraft:air', blockName],
+        blocks,
+        dataVersion: Number(api.DEFAULT_DATA_VERSION) || 3465
+      });
+      downloadBytes(bytes, fileName);
+      toast('已导出 ' + fileName + '（' + size.join('×') + ' · ' + volume + ' 格 ' + blockName + '）');
+    }catch(err){
+      console.error('结构导出失败', err);
+      toast('导出结构失败：' + (err && err.message ? err.message : err));
+    }finally{
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
+  }
   function observePreview(){
     if(previewResizeObs){ try{ previewResizeObs.disconnect(); }catch(_){} previewResizeObs = null; }
     const wrap = $('#previewWrap');
@@ -1920,6 +2012,13 @@ const PWModelView = (() => {
   function renderDetailLoading(f){
     $('#detail').innerHTML = `<div class="detail-head"><div><h2>${f.id}</h2><p>${CAT_LABEL[f.category] || f.category} · 正在读取纹理…</p></div></div><div class="progress">读取纹理数据…</div>`;
   }
+  /* 导出拼接结构：事件委托，只注册一次（detail 面板会整体重绘） */
+  document.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-preview-structure]') : null;
+    if(!btn) return;
+    e.preventDefault();
+    exportStructure(btn);
+  });
   /* 改拼接尺寸后立即重绘当前预览（事件委托，只注册一次） */
   document.addEventListener('change', (e) => {
     const id = e.target && e.target.id;
@@ -1929,6 +2028,7 @@ const PWModelView = (() => {
       return Math.max(1, Math.min(3, parseInt(el && el.value, 10) || 1));
     };
     previewGrid = [pick('#pvGx'), pick('#pvGy'), pick('#pvGz')];
+    syncStructureButton();
     if(previewCtx && previewCtx.f){
       Promise.resolve()
         .then(() => renderFamily3D(previewCtx.f, previewCtx.branch))
@@ -1958,6 +2058,7 @@ const PWModelView = (() => {
           <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">OBJ / MTL · 只读几何预览</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
+          <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
           <span style="margin-left:auto"></span>
           <button class="btn sm" data-preview-reset>重置视角</button>
           <button class="btn sm" data-preview-expand>放大</button>
@@ -1968,6 +2069,7 @@ const PWModelView = (() => {
           <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">当前分支按静态模型显示</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
+          <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
           <span style="margin-left:auto"></span>
           <button class="btn sm" data-preview-reset>重置视角</button>
           <button class="btn sm" data-preview-expand>放大</button>
@@ -2004,6 +2106,7 @@ const PWModelView = (() => {
     const expandBtn = $('#detail').querySelector('[data-preview-expand]');
     if(expandBtn) expandBtn.onclick = togglePreviewExpand;
     observePreview();
+    syncStructureButton();
     $('#detail').querySelectorAll('[data-branch]').forEach(el => {
       el.onclick = () => {
         currentBranchId = el.dataset.branch;
