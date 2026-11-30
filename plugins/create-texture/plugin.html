@@ -116,6 +116,16 @@
   .preview-row b{font-size:9px;color:#ccc;font-weight:500;width:28px;text-align:right}
   #previewAngleBox{display:inline-flex;align-items:center;gap:4px}
   #previewGridBox{display:inline-flex;align-items:center;gap:4px}
+  #pvPlaceBox{display:inline-flex;align-items:center;gap:4px}
+  #pvPlaceBox input[type=number]{width:34px;height:22px;padding:0 3px;font:11px ui-monospace,Consolas,monospace;
+    background:#232830;color:#e6e9ef;border:1px solid #3a3f4a;border-radius:3px;text-align:center}
+  #pvPlaceBox .chk{gap:4px;font-size:12px}
+  .place-grid{display:grid;gap:4px;margin:0 auto;max-width:320px}
+  .place-cell{height:44px;padding:2px;font:10px ui-monospace,Consolas,monospace;line-height:1.2;
+    background:#1b1f26;color:#8b93a1;border:1px solid #333a45;border-radius:4px;cursor:pointer;
+    overflow:hidden;word-break:break-all}
+  .place-cell:hover{background:#252b35;color:#cfd6e2}
+  .place-cell.on{background:#2f4a24;border-color:#4c9a2a;color:#c8e6b0}
   #previewGridBox input{width:38px;height:22px;padding:0 3px;font:11px ui-monospace,Consolas,monospace;
     background:#232830;color:#e6e9ef;border:1px solid #3a3f4a;border-radius:3px;text-align:center}
   .preview-empty{padding:18px 10px;text-align:center;color:#888;font-size:9.5px;line-height:1.7;border:1px dashed #3b3b3b;margin-bottom:9px}
@@ -633,6 +643,9 @@ const PWModelView = (() => {
   let previewView3d = null;
   /* 多方块拼接预览：CT / 连接纹理的接缝单块看不出来，按长宽高平铺才验证得了 */
   let previewGrid = [1, 1, 1];
+  /* 放置板：CT 类方块动辄十几个分支（中间/边/角 × 有窗/无窗），单看一个根本不知道
+     它在整体里是哪个位置。这里给一张网格，每格可以指定不同分支，拼起来才看得懂。 */
+  const placeBoard = { active: false, w: 3, h: 3, cells: null };
   let previewCtx = null;   // { f, branch } 供改拼接尺寸后重绘
   let previewToken = 0;
   let previewCam = { yaw:-35, pitch:26, zoom:1 };
@@ -1663,6 +1676,30 @@ const PWModelView = (() => {
       cv.parentElement.innerHTML = '<div class="preview-empty">OBJ 预览失败：' + escapeHtml(err.message || err) + '</div>';
     }
   }
+  /* 把一个 part 整体平移 (dx,dy,dz)；outliner 的 pivot 跟着移，否则旋转会绕着原来的点转 */
+  function shiftPart(p, dx, dy, dz){
+    if(!dx && !dy && !dz) return p;
+    const raw = p.raw || {};
+    const tag = '_' + dx + '_' + dy + '_' + dz;
+    return {
+      role: p.role,
+      raw: Object.assign({}, raw, {
+        name: (raw.name || 'part') + tag,
+        elements: (raw.elements || []).map(el => Object.assign({}, el, {
+          from: [el.from[0] + dx, el.from[1] + dy, el.from[2] + dz],
+          to:   [el.to[0] + dx,   el.to[1] + dy,   el.to[2] + dz]
+        })),
+        outliner: (raw.outliner || []).map(g => {
+          const o = g.origin || [8, 8, 8];
+          return Object.assign({}, g, {
+            name: (g.name || 'grp') + tag,
+            origin: [o[0] + dx, o[1] + dy, o[2] + dz]
+          });
+        })
+      })
+    };
+  }
+
   async function renderFamily3D(f, branch){
     if(previewView3d){ try{ previewView3d.destroy(); }catch(_){} previewView3d = null; }
     const cv = $('#preview3d');
@@ -1694,6 +1731,55 @@ const PWModelView = (() => {
     if(dynamicEls.length) parts.push(buildPreviewPart(f, branch, dynamicEls, 'dynamic'));
     if(!parts.length) return;
     previewCtx = { f, branch };
+
+    /* ---- 放置板模式：每格可以放不同的分支 ---- */
+    if(placeBoard.active && (f.branches || []).length){
+      const BW = Math.max(1, Math.min(6, placeBoard.w | 0));
+      const BH = Math.max(1, Math.min(6, placeBoard.h | 0));
+      if(!Array.isArray(placeBoard.cells) || placeBoard.cells.length !== BW * BH){
+        placeBoard.cells = new Array(BW * BH).fill(null);
+      }
+      /* 收集用到的分支，把它们引用的纹理一起准备好 */
+      const needPaths = new Set();
+      let placed = 0;
+      for(let i = 0; i < placeBoard.cells.length; i++){
+        const bid = placeBoard.cells[i];
+        if(!bid) continue;
+        const b = (f.branches || []).find(x => x.id === bid);
+        if(!b || !b.elements || !b.elements.length) continue;
+        placed++;
+        branchTexturePaths(b).forEach(p => needPaths.add(p));
+      }
+      if(needPaths.size) await ensurePreviewTextures(f, [...needPaths]);
+      if(token !== previewToken) return;
+      parts.length = 0;
+      for(let iz = 0; iz < BH; iz++){
+        for(let ix = 0; ix < BW; ix++){
+          const bid = placeBoard.cells[iz * BW + ix];
+          if(!bid) continue;
+          const b = (f.branches || []).find(x => x.id === bid);
+          if(!b || !b.elements || !b.elements.length) continue;
+          const each = buildPreviewPart(f, b, b.elements, 'place');
+          parts.push(shiftPart(each, ix * 16, 0, iz * 16));
+        }
+      }
+      if(!placed){
+        cv.parentElement.innerHTML = '<div class="preview-empty">放置板是空的：先在下面选一个分支，再点网格里的格子放上去。</div>';
+        return;
+      }
+      try{
+        previewView3d = PWModelView.render(cv, { parts }, {
+          angle:0,
+          yaw:previewCam.yaw,
+          pitch:previewCam.pitch,
+          zoom:previewCam.zoom * 0.85,
+          width:cv.clientWidth || 320,
+          height:cv.clientHeight || 244
+        });
+      }catch(err){ console.error('放置板渲染失败', err); }
+      return;
+    }
+
     /* 按长宽高复制：每格偏移 16 个游戏单位（一个方块），outliner 的索引和 pivot 一起平移，
        这样 PWModelView 的 collectCubes 仍然走 groups 分支，旋转不会丢。 */
     const gridXYZ = [
@@ -2029,6 +2115,35 @@ const PWModelView = (() => {
     e.preventDefault();
     exportStructure(btn);
   });
+  /* ---------------- 放置板 ---------------- */
+  function placeShortLabel(b){
+    if(!b) return '';
+    let s = String(b.label || b.id || '');
+    s = s.replace(/^block[_-]?/i, '').replace(/^(middle|top|bottom|single)_?/i, function(m){ return m; });
+    return s.length > 10 ? s.slice(0, 10) : s;
+  }
+  function renderPlaceGrid(){
+    const box = $('#pvPlaceGrid');
+    if(!box) return;
+    const BW = Math.max(1, Math.min(6, placeBoard.w | 0));
+    const BH = Math.max(1, Math.min(6, placeBoard.h | 0));
+    if(!Array.isArray(placeBoard.cells) || placeBoard.cells.length !== BW * BH){
+      placeBoard.cells = new Array(BW * BH).fill(null);
+    }
+    const branches = (current && current.branches) || [];
+    box.style.gridTemplateColumns = 'repeat(' + BW + ', 1fr)';
+    box.innerHTML = placeBoard.cells.map(function(bid, i){
+      const b = bid ? branches.find(function(x){ return x.id === bid; }) : null;
+      return '<button type="button" class="place-cell' + (b ? ' on' : '') + '" data-cell="' + i + '">' +
+        escapeHtml(b ? placeShortLabel(b) : '空') + '</button>';
+    }).join('');
+  }
+  function repaintPlacePreview(){
+    if(previewCtx && previewCtx.f){
+      Promise.resolve().then(function(){ return renderFamily3D(previewCtx.f, previewCtx.branch); }).catch(function(){});
+    }
+  }
+
   /* 改拼接尺寸后立即重绘当前预览（事件委托，只注册一次） */
   document.addEventListener('change', (e) => {
     const id = e.target && e.target.id;
@@ -2039,11 +2154,39 @@ const PWModelView = (() => {
     };
     previewGrid = [pick('#pvGx'), pick('#pvGy'), pick('#pvGz')];
     syncStructureButton();
-    if(previewCtx && previewCtx.f){
-      Promise.resolve()
-        .then(() => renderFamily3D(previewCtx.f, previewCtx.branch))
-        .catch(() => {});
+    repaintPlacePreview();
+  });
+
+  /* 放置板：开关 / 宽高 / 格子点击 */
+  document.addEventListener('change', function(e){
+    const id = e.target && e.target.id;
+    if(id === 'pvPlaceMode'){
+      placeBoard.active = !!e.target.checked;
+      const panel = $('#pvPlacePanel');
+      if(panel) panel.style.display = placeBoard.active ? '' : 'none';
+      renderPlaceGrid();
+      repaintPlacePreview();
+    }else if(id === 'pvPlaceW' || id === 'pvPlaceH'){
+      placeBoard.w = Math.max(1, Math.min(6, parseInt($('#pvPlaceW').value, 10) || 3));
+      placeBoard.h = Math.max(1, Math.min(6, parseInt($('#pvPlaceH').value, 10) || 3));
+      placeBoard.cells = null;
+      renderPlaceGrid();
+      repaintPlacePreview();
     }
+  });
+  document.addEventListener('click', function(e){
+    const cell = (e.target && e.target.closest) ? e.target.closest('[data-cell]') : null;
+    if(!cell) return;
+    const i = parseInt(cell.getAttribute('data-cell'), 10);
+    if(!isFinite(i) || i < 0) return;
+    if(!Array.isArray(placeBoard.cells)) return;
+    const list = (current && current.branches) || [];
+    const pickId = currentBranchId || (list[0] && list[0].id) || '';
+    if(!pickId) return;
+    /* 同格再点一次 = 清空；否则用当前选中的分支填进去 */
+    placeBoard.cells[i] = (placeBoard.cells[i] === pickId) ? null : pickId;
+    renderPlaceGrid();
+    repaintPlacePreview();
   });
 
   async function renderDetail(f){
@@ -2063,9 +2206,10 @@ const PWModelView = (() => {
     const branchTabs = branches.length ? `<div class="branch-tabs">${branches.map(b => `<button class="branch-tab${b.id === currentBranchId ? ' on' : ''}" data-branch="${escapeHtml(b.id)}">${escapeHtml(b.label)}${b.kind === 'obj' ? '<i>OBJ</i>' : b.kind === 'partial' ? '<i>partial</i>' : ''}</button>`).join('')}</div>` : '';
     let preview;
     if(branch && branch.kind === 'obj'){
-      preview = `<div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
+      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">先在上面选一个分支，再点格子把它放上去；再点一次同一格就清空。这张网格就是 CT 方块拼起来的俯视图。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
         <div class="preview-row">
           <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
+          <span id="pvPlaceBox" title="在网格上摆不同的分支，看整体组装效果"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">OBJ / MTL · 只读几何预览</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
           <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
@@ -2074,9 +2218,10 @@ const PWModelView = (() => {
           <button class="btn sm" data-preview-expand>放大</button>
         </div>`;
     }else if(branch && branch.elements.length){
-      preview = `<div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
+      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">先在上面选一个分支，再点格子把它放上去；再点一次同一格就清空。这张网格就是 CT 方块拼起来的俯视图。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
         <div class="preview-row">
           <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
+          <span id="pvPlaceBox" title="在网格上摆不同的分支，看整体组装效果"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">当前分支按静态模型显示</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
           <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
@@ -2117,6 +2262,9 @@ const PWModelView = (() => {
     if(expandBtn) expandBtn.onclick = togglePreviewExpand;
     observePreview();
     syncStructureButton();
+    renderPlaceGrid();
+    const placePanel = $('#pvPlacePanel');
+    if(placePanel) placePanel.style.display = placeBoard.active ? '' : 'none';
     $('#detail').querySelectorAll('[data-branch]').forEach(el => {
       el.onclick = () => {
         currentBranchId = el.dataset.branch;
