@@ -1,5 +1,5 @@
 /* 像素工坊 PWA：离线缓存。发布新版本时把 CACHE 的版本号一起改掉。 */
-const CACHE = 'pixel-workshop-v1.0.2';
+const CACHE = 'pixel-workshop-v1.1.0';
 const ASSETS = [
   './src/shell/structure-nbt.js',
   './index.html',

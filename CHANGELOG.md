@@ -2,6 +2,61 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.1.0] - 2026-11-30
+
+### 方块库：数据驱动模型真正生效
+
+- 修复三处断裂：loadVanillaModels() 的调用顺序、贴图索引被缓存成空表、applyItems() 丢掉 realModelData() 返回的 els。此前所有方块都在走模板，565 个 blockstate / 1205 个模型一个都没用上。
+- 补 el.rot（origin / axis / angle / rescale）与 el.inflate：锁链不再是两张零厚度平面，拉杆不再永远竖直。
+- 支持 display.gui 取景（数据里目前没有 display 字段，属有实现无数据）。
+
+### 群系染色
+
+- 灰阶草 / 树叶 / 藤蔓按贴图名乘平原群系色（草 #91BD59、树叶 #59AE30）。
+- 加了一道「贴图平均饱和度 < 0.15」的闸门，挡掉粉樱花、杜鹃等本就有颜色的叶片；stone 等对照缩略图字节完全不变。
+
+### 动画编辑器：mcmeta 导入与插值
+
+- 拖入 .png.mcmeta 现在能导入 interpolate / frametime / width / height / frames（含 [0,1,2] 与 [{index,time}] 两种写法）。此前完全没有这条路径。
+- 插值预览按 frames 序列取「下一帧」，不再固定 (f0+1) % 帧数，倒序 / 往复 / 自定义序列都正确。
+
+### 纹理编辑器：一键光源与彩色渐变
+
+- 从动画编辑器移植「一键光源」（5 种形状 / 6 个预设 / 9 个参数 / 幂等基准）与「彩色渐变」（新增 colorize + clip 图层）。
+- dock 增加「布局里没有的新面板自动收纳」，扩展装上就能看见。
+
+### 插件：编辑器面板贡献点
+
+- manifest 可声明 editorPanels，宿主在编辑器右侧挂一个可收起、可拖宽的插件侧栏；没有声明时界面零变化。
+- 新增宿主 RPC structure.writeLitematic：插件 iframe 是 opaque origin，拿不到 window.PWStructure，改由宿主代跑并回传 base64。
+
+### 结构导出
+
+- 新增 src/shell/structure-nbt.js：手写 NBT writer + .litematic 导出，含跨 long 边界位打包、调色板去重、1600 万格上限校验、gzip。
+- Create 插件的拼接预览可一键导出当前 N×M×K 的结构。
+
+### MCP：只读动作通道
+
+- 新增 clastar_probe / clastar_render_block / clastar_get_layers 三个只读工具。
+- MCP 侧回环队列 + 长轮询（UUID + 一次性结果槽 + RAII 清理 + 并发上限 32），纯静态站也能双向通信。
+
+### 素材库
+
+- 分页：默认 120/页，可切 60 / 240 / 480，筛选条件变化回到第 1 页。
+- 搜索防抖 140ms + 关键词拼接缓存，4770 张时不再每敲一个字全量重排。
+
+### 工具
+
+- tools/test_smoke.mjs：74 项行为断言（结构导出往返、越界报错、RPC 面、静态清单一致性）。
+- tools/_wire_asset.py：新增静态文件时一次性登记 static_manifest.json / sw.js / index.html。
+- tools/create_shortcut_exe.ps1：创建指向桌面版 exe 的快捷方式，与 Python 版互为备份。
+
+### 已知限制
+
+- Android 端用不了 MCP 动作通道：https 页面被浏览器禁止访问 127.0.0.1，只能继续用索引 / ZIP。
+- .litematic 导出目前只有 Create 插件拼接预览一个入口。
+- 编辑器面板第一版只下发只读上下文，面板还不能回写像素。
+
 ## [1.0.2] - 2026-11-29
 
 ### 方块库：数据驱动模型渲染

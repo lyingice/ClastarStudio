@@ -18,7 +18,7 @@
 - 工作区与作品保存在浏览器 `localStorage`，可随时导出资源包备份。
 - 所有文件都在本地运行，适合个人创作与局域网调试。
 
-当前版本：**v1.0.2**<br>
+当前版本：**v1.1.0**<br>
 运行方式：`python serve.py`，打开 `http://127.0.0.1:8766/`。
 
 ## 功能亮点
@@ -117,11 +117,11 @@ local/vanilla/               素材库原版纹理目录
 ## 发行包
 
 
-从 [Releases](https://github.com/lyingice/ClastarStudio/releases) 下载 v1.0.2 发行包。发行包是可直接运行的静态源码包：
+从 [Releases](https://github.com/lyingice/ClastarStudio/releases) 下载 v1.1.0 发行包。发行包是可直接运行的静态源码包：
 
 ```bash
-unzip ClastarStudio-v1.0.2.zip
-cd ClastarStudio-v1.0.2
+unzip ClastarStudio-v1.1.0.zip
+cd ClastarStudio-v1.1.0
 python serve.py
 ```
 
@@ -214,7 +214,7 @@ CI 配置见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 - 数据是本机浏览器存储，不提供多人协作、云同步或账号体系。
 - 不是 Minecraft 官方产品，也不包含 Minecraft 本体资源。
 - 版本兼容性与资源包格式以实际界面选项为准；提交 issue 时请附版本、浏览器与复现步骤。
-- 插件框架当前以工具页 / 导入器为主。已开放的宿主能力：仓库读写（`library.read` / `library.write`）、ZIP 读取（`zip.read`）、下载（`download`）、**联网（`network`，v1.0.2 起真正生效）**。编辑器内部面板与缩略图渲染器这两类贡献点仍未开放。
+- 插件框架已开放三类贡献点：工具页 / 导入器 / 编辑器内部面板（v1.1.0 起）。宿主能力：仓库读写（`library.read` / `library.write`）、ZIP 读取（`zip.read`）、下载（`download`）、**联网（`network`，v1.0.2 起真正生效）**、结构导出（structure.writeLitematic，v1.1.0 起）。缩略图渲染器贡献点仍未开放。
 - 机械动力扩展当前覆盖扫描、分组、CT 识别和导入 MVP，完整 3D 机器预览与整族变种导出仍在后续计划中。
 
 ## 贡献
