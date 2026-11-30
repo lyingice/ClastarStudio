@@ -2028,6 +2028,36 @@ const PWModelView = (() => {
           id:t.slot || t.name, label:t.name, packPath:t.path, kind:t.kind,
           data:t.data, grid:t.grid, mcmeta:t.mcmeta || null
         }));
+        /* 把这条族引用到的「原版纹理」也一起带进卡片，否则导出的资源包只含 create 自己的贴图，
+           进游戏会缺图 —— 典型例子：动力锯的锯片用的是原版切石机 stonecutter_saw。
+           packPath 保持 assets/minecraft/textures/.. 原样，导出时直接按原路径落盘，游戏自己会认。 */
+        const vanillaPaths = [];
+        {
+          const seenRef = new Set();
+          for(const b of (f.branches || [])){
+            const tv = b && b.textures;
+            if(!tv || typeof tv !== 'object') continue;
+            for(const k in tv){
+              const hit = classifyTexRef(tv[k]);
+              if(!hit || hit.kind !== 'vanilla' || !hit.path) continue;
+              if(seenRef.has(hit.path)) continue;
+              seenRef.add(hit.path);
+              vanillaPaths.push(hit.path);
+            }
+          }
+        }
+        if(vanillaPaths.length){
+          try{ await ensurePreviewTextures(f, vanillaPaths); }catch(_){}
+          for(const vp of vanillaPaths){
+            const vdata = vanillaTexCache.get(vp);
+            if(!vdata) continue;
+            if(slots.some(s => s.packPath === vp)) continue;
+            slots.push({
+              id:'v:' + vp, label:vp.split('/').pop().replace(/\.png$/i, ''),
+              packPath:vp, kind:'vanilla', data:vdata, grid:null, mcmeta:null, vanilla:true
+            });
+          }
+        }
         if(!slots.length) continue;
         const main = slots.find(s => s.kind === 'texture') || slots[0];
         const thumb3d = await renderThumbForFamily(f, 160).catch(() => null);
