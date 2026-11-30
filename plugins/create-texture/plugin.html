@@ -884,6 +884,17 @@ const PWModelView = (() => {
           if(isRelatedTexture(base, blockBase)) texPaths.add(e.name);
         }
       }
+      /* 动画纹理经常不写进方块模型，而是由 BlockEntityRenderer 动态画出来
+         （动力锯的锯片 saw_reversed 就是这样），只按模型引用收集会整个漏掉。
+         这里按「文件名关键词与方块 id 有交集」把这类动画纹理补回来。 */
+      for(const e of textureEntries){
+        if(!/\.png$/i.test(e.name)) continue;
+        if(!entries.some(x => x.name === e.name + '.mcmeta')) continue;
+        if(texPaths.has(e.name)) continue;
+        const base = e.name.split('/').pop().replace(/\.png$/i, '');
+        const words = base.split('_').filter(w => w.length > 2);
+        if(words.some(w => blockBase.indexOf(w) >= 0 || w.indexOf(blockBase) >= 0)) texPaths.add(e.name);
+      }
       if(!texPaths.size) continue;
       if(kind === 'static'){
         stBlocks.push(id);
@@ -1676,6 +1687,15 @@ const PWModelView = (() => {
       cv.parentElement.innerHTML = '<div class="preview-empty">OBJ 预览失败：' + escapeHtml(err.message || err) + '</div>';
     }
   }
+  /* 门 / 活板门这类是上下两截的方块：只渲染 *_bottom 就是半截门。
+     找它的另一半，渲染时自动叠上去。 */
+  function pairedBranchId(f, id){
+    const suf = /_bottom$/i.test(id) ? '_bottom' : (/_top$/i.test(id) ? '_top' : null);
+    if(!suf) return '';
+    const other = id.slice(0, -suf.length) + (suf === '_bottom' ? '_top' : '_bottom');
+    return (f.branches || []).some(b => b.id === other) ? other : '';
+  }
+
   /* 把一个 part 整体平移 (dx,dy,dz)；outliner 的 pivot 跟着移，否则旋转会绕着原来的点转 */
   function shiftPart(p, dx, dy, dz){
     if(!dx && !dy && !dz) return p;
@@ -1724,11 +1744,22 @@ const PWModelView = (() => {
     const staticEls = [], dynamicEls = [];
     branch.elements.forEach(el => { (isDynamicElementName(el.name) ? dynamicEls : staticEls).push(el); });
     const paths = branchTexturePaths(branch);
+    /* 门这类上下两截的方块：把另一半的纹理也准备好 */
+    const pairId = pairedBranchId(f, branch.id || '');
+    const pairBranch = pairId ? (f.branches || []).find(b => b.id === pairId) : null;
+    if(pairBranch && pairBranch.elements && pairBranch.elements.length){
+      branchTexturePaths(pairBranch).forEach(p => paths.add(p));
+    }
     await ensurePreviewTextures(f, paths);
     if(token !== previewToken) return;
     const parts = [];
     if(staticEls.length) parts.push(buildPreviewPart(f, branch, staticEls, 'static'));
     if(dynamicEls.length) parts.push(buildPreviewPart(f, branch, dynamicEls, 'dynamic'));
+    if(pairBranch && pairBranch.elements && pairBranch.elements.length){
+      /* 当前是 bottom 就把 top 抬高一格；当前是 top 就把 bottom 压低一格 */
+      const dy = /_top$/i.test(pairId) ? -16 : 16;
+      parts.push(shiftPart(buildPreviewPart(f, pairBranch, pairBranch.elements, 'pair'), 0, dy, 0));
+    }
     if(!parts.length) return;
     previewCtx = { f, branch };
 
