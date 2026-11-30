@@ -444,6 +444,7 @@ function mountEditor(t, host){
   pane.appendChild(fr);
   host.appendChild(pane);
   t._pane = pane; t._frame = fr;
+  mountEditorPluginPanels(t, pane, kind);
   fr.addEventListener('load', () => {
     rethemeFrame(fr);
     if(t.kind === 'color') return;   // 色彩拓展：独立工具，不接仓库保存
@@ -489,6 +490,239 @@ function mountEditor(t, host){
     }
   });
 }
+
+/* ---------------- 插件编辑器面板（侧栏） ----------------
+   插件用 manifest.editorPanels 声明面板，这里在编辑器 iframe 旁挂一条可收起 / 可拖宽的侧栏。
+   没有插件声明时下面全部不介入，编辑器布局与之前完全一致。 */
+const PW_PANEL_LS = 'pixelWorkshop_editorPanels_v1';
+let pwPanelLayoutCache = null;
+let pwPanelStyleReady = false;
+
+function pwPanelLayoutGet(){
+  if(pwPanelLayoutCache) return pwPanelLayoutCache;
+  let d = null;
+  try{ d = JSON.parse(localStorage.getItem(PW_PANEL_LS) || 'null'); }catch(_){ d = null; }
+  const w = Math.round(+(d && d.w) || 300);
+  pwPanelLayoutCache = { w: Math.max(220, Math.min(640, w || 300)), open: !(d && d.open === false) };
+  return pwPanelLayoutCache;
+}
+function pwPanelLayoutSave(){
+  const l = pwPanelLayoutGet();
+  try{ localStorage.setItem(PW_PANEL_LS, JSON.stringify({ w:l.w, open:l.open })); }catch(_){}
+}
+function pwPanelStyle(){
+  if(pwPanelStyleReady) return;
+  pwPanelStyleReady = true;
+  const st = document.createElement('style');
+  st.id = 'pw-panel-css';
+  st.textContent = `
+  .ed-pane.has-pw-panels{position:relative}
+  .pw-panel-rail{flex:0 0 300px;min-width:0;display:flex;flex-direction:column;position:relative;
+    background:#1c1c1c;border-left:2px solid #101010}
+  .pw-panel-rail[data-open="0"]{display:none}
+  .pw-panel-head{flex:0 0 30px;display:flex;align-items:center;gap:6px;padding:0 4px 0 8px;
+    background:#262626;border-bottom:2px solid #101010;min-width:0}
+  .pw-panel-head b{font-size:11px;letter-spacing:.6px;color:#dcdcdc;white-space:nowrap;font-weight:700}
+  .pw-panel-tabs{flex:1;min-width:0;display:flex;gap:3px;overflow:hidden}
+  .pw-panel-tab{height:20px;max-width:150px;padding:0 7px;background:#333;border:2px solid #101010;
+    color:#c9c9c9;font:11px/1 inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pw-panel-tab:hover{background:#454545;color:#fff}
+  .pw-panel-tab.on{background:#3f6b26;color:#fff}
+  .pw-panel-x{flex:0 0 auto;width:22px;height:20px;padding:0;display:grid;place-items:center;background:#333;
+    border:2px solid #101010;color:#bbb;font:12px/1 inherit;cursor:pointer}
+  .pw-panel-x:hover{background:#494949;color:#fff}
+  .pw-panel-body{flex:1;min-height:0;display:flex;background:#141414}
+  .pw-panel-frame{flex:1;width:100%;height:100%;border:0;display:block;background:#1a1a1a}
+  .pw-panel-miss{margin:auto;padding:18px;text-align:center;color:#8d8d8d;font-size:12px;line-height:1.9}
+  .pw-panel-grip{position:absolute;left:-3px;top:0;bottom:0;width:6px;cursor:col-resize;z-index:3}
+  .pw-panel-grip:hover{background:#4c9a2a66}
+  .pw-panel-opener{position:absolute;right:10px;bottom:10px;z-index:4;height:26px;padding:0 10px;
+    background:#3a3a3a;border:2px solid #101010;color:#dcdcdc;font:11px/1 inherit;cursor:pointer;
+    box-shadow:0 2px 8px #0008}
+  .pw-panel-opener:hover{background:#4c9a2a;color:#fff}`;
+  document.head.appendChild(st);
+}
+function pwPanelKey(item){ return item.pluginId + '::' + item.panelId; }
+/* 某个编辑器可用哪些面板：同时用 tab 原始 kind 与归一化 kind 去匹配，'tex' 也能命中只写了 'ctex' 的声明 */
+function pwPanelList(t, kind){
+  if(typeof PWPlugins === 'undefined' || typeof PWPlugins.editorPanels !== 'function') return [];
+  try{ return PWPlugins.editorPanels([kind, String((t && t.kind) || '')]) || []; }catch(_){ return []; }
+}
+function pwPanelSig(list){
+  return list.map(x => x.pluginId + '::' + x.panelId + '::' + x.title).join('|');
+}
+/* 只下发元信息，不传像素 */
+function pwPanelCtx(t, kind){
+  const p = (t && t.payload) || {};
+  let docW = 0, docH = 0;
+  if(p.ctex && (+p.ctex.w || +p.ctex.h)){
+    docW = Math.max(1, +p.ctex.w || 16); docH = Math.max(1, +p.ctex.h || 16);
+  }else if(p.texSize && (+p.texSize.w || +p.texSize.h)){
+    docW = Math.max(1, +p.texSize.w || 16); docH = Math.max(1, +p.texSize.h || 16);
+  }else if(kind === 'ctex' || kind === 'tex' || kind === 'anim'){
+    docW = 16; docH = 16;
+  }
+  const st = t && t._pwPanel;
+  return {
+    __pwPanelCtx:1, kind,
+    cardName:String((t && t.title) || p.name || ''),
+    docW, docH,
+    panelId: st && st.activeKey ? String(st.activeKey.split('::')[1] || '') : '',
+    pluginId: st && st.activeKey ? String(st.activeKey.split('::')[0] || '') : ''
+  };
+}
+function pwPanelPost(t){
+  const st = t && t._pwPanel;
+  if(!st || !st.frame) return;
+  try{ st.frame.contentWindow.postMessage(pwPanelCtx(t, st.kind), '*'); }catch(_){}
+}
+/* 切到某个面板：只保留一个面板 iframe，避免多份沙箱同时跑 */
+function pwPanelShow(t, key){
+  const st = t && t._pwPanel;
+  if(!st) return;
+  const item = st.list.find(x => pwPanelKey(x) === key) || st.list[0];
+  if(!item) return;
+  const k = pwPanelKey(item);
+  st.activeKey = k;
+  [...st.tabs.children].forEach(b => b.classList.toggle('on', b.dataset.pwPanelKey === k));
+  if(st.frame && st.frame.parentNode) st.frame.parentNode.removeChild(st.frame);
+  st.frame = null;
+  const src = (typeof PWPlugins !== 'undefined' && typeof PWPlugins.panelHTML === 'function')
+    ? PWPlugins.panelHTML(item.pluginId, item.panelId) : null;
+  if(!src){
+    st.body.innerHTML = '<div class="pw-panel-miss">扩展「' + esc(item.pluginName) +
+      '」的面板不可用：可能已被卸载，或在扩展中心被禁用。</div>';
+    return;
+  }
+  st.body.innerHTML = '';
+  const fr = document.createElement('iframe');
+  fr.className = 'pw-panel-frame';
+  fr.setAttribute('sandbox', 'allow-scripts allow-downloads');
+  fr.setAttribute('title', item.pluginName + ' · ' + item.title);
+  fr.srcdoc = src.html;
+  fr.addEventListener('load', () => { if(t._pwPanel && t._pwPanel.frame === fr) pwPanelPost(t); });
+  st.body.appendChild(fr);
+  st.frame = fr;
+}
+function mountEditorPluginPanels(t, pane, kind){
+  t._pwPanelKind = kind;                         /* 登记编辑器标签，装/卸插件后要靠它补挂面板 */
+  const list = pwPanelList(t, kind);
+  if(!list.length) return;                       /* 没有面板声明：零改动 */
+  pwPanelStyle();
+  const layout = pwPanelLayoutGet();
+  pane.classList.add('has-pw-panels');
+
+  const rail = document.createElement('div');
+  rail.className = 'pw-panel-rail';
+  rail.dataset.open = layout.open ? '1' : '0';
+  rail.style.flexBasis = layout.w + 'px';
+  rail.innerHTML = '<div class="pw-panel-head"><b>插件面板</b><div class="pw-panel-tabs"></div>' +
+    '<button class="pw-panel-x" data-pw-panel-hide title="收起插件面板">›</button></div>' +
+    '<div class="pw-panel-body"></div><div class="pw-panel-grip" title="拖动调整宽度"></div>';
+
+  const opener = document.createElement('button');
+  opener.className = 'pw-panel-opener';
+  opener.textContent = '插件面板';
+  opener.title = '展开插件面板';
+  opener.hidden = layout.open;
+
+  pane.appendChild(rail);
+  pane.appendChild(opener);
+
+  const st = {
+    kind, list, rail, opener, frame:null, activeKey:null,
+    sig:pwPanelSig(list), body:rail.querySelector('.pw-panel-body'),
+    tabs:rail.querySelector('.pw-panel-tabs')
+  };
+  t._pwPanel = st;
+
+  list.forEach(item => {
+    const b = document.createElement('button');
+    b.className = 'pw-panel-tab';
+    b.dataset.pwPanelKey = pwPanelKey(item);
+    b.textContent = item.title || item.panelId;
+    b.title = (item.pluginName ? item.pluginName + ' · ' : '') + (item.title || item.panelId);
+    b.addEventListener('click', () => pwPanelShow(t, b.dataset.pwPanelKey));
+    st.tabs.appendChild(b);
+  });
+
+  const setOpen = on => {
+    layout.open = !!on;
+    rail.dataset.open = on ? '1' : '0';
+    opener.hidden = !!on;
+    pwPanelLayoutSave();
+  };
+  rail.querySelector('[data-pw-panel-hide]').addEventListener('click', () => setOpen(false));
+  opener.addEventListener('click', () => setOpen(true));
+
+  /* 拖动左边缘改宽 */
+  const grip = rail.querySelector('.pw-panel-grip');
+  grip.addEventListener('pointerdown', e => {
+    if(e.button) return;
+    e.preventDefault();
+    const startX = e.clientX, startW = rail.offsetWidth || layout.w;
+    const move = ev => {
+      const w = Math.max(220, Math.min(640, Math.round(startW - (ev.clientX - startX))));
+      layout.w = w; rail.style.flexBasis = w + 'px';
+    };
+    const stop = () => {
+      grip.removeEventListener('pointermove', move);
+      grip.removeEventListener('pointerup', stop);
+      grip.removeEventListener('pointercancel', stop);
+      pwPanelLayoutSave();
+    };
+    try{ grip.setPointerCapture(e.pointerId); }catch(_){}
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', stop);
+    grip.addEventListener('pointercancel', stop);
+  });
+
+  /* 标签页关闭时 pane 被移除：清掉宿主引用，别把已销毁 iframe 挂在 tab 上 */
+  try{
+    const mo = new MutationObserver(() => {
+      if(pane.isConnected) return;
+      mo.disconnect();
+      if(t._pwPanel === st){ st.frame = null; t._pwPanel = null; }
+    });
+    mo.observe(pane.parentNode || document.body, { childList:true });
+  }catch(_){}
+
+  pwPanelShow(t, list[0] ? pwPanelKey(list[0]) : null);
+}
+function teardownEditorPluginPanels(t){
+  const st = t && t._pwPanel;
+  if(!st) return;
+  t._pwPanel = null;
+  st.frame = null;
+  try{ if(st.rail && st.rail.parentNode) st.rail.parentNode.removeChild(st.rail); }catch(_){}
+  try{ if(st.opener && st.opener.parentNode) st.opener.parentNode.removeChild(st.opener); }catch(_){}
+  const pane = t._pane;
+  if(pane && !pane.querySelector('.pw-panel-rail')) pane.classList.remove('has-pw-panels');
+}
+/* 扩展安装 / 卸载 / 启停后，同步已打开编辑器上的侧栏 */
+function refreshEditorPluginPanels(){
+  if(typeof S === 'undefined' || !S.tabs) return;
+  S.tabs.slice().forEach(t => {
+    if(t._pwPanelKind === undefined || !t._pane) return;   /* 不是编辑器标签 */
+    const kind = t._pwPanelKind, st = t._pwPanel, activeKey = st ? st.activeKey : null;
+    const list = pwPanelList(t, kind);
+    if(!list.length){ if(st) teardownEditorPluginPanels(t); return; }
+    if(st && pwPanelSig(list) === st.sig) return;
+    if(st) teardownEditorPluginPanels(t);
+    mountEditorPluginPanels(t, t._pane, kind);
+    if(t._pwPanel && activeKey && t._pwPanel.list.some(x => pwPanelKey(x) === activeKey)){
+      pwPanelShow(t, activeKey);
+    }
+  });
+}
+document.addEventListener('pw-plugins-change', () => { try{ refreshEditorPluginPanels(); }catch(_){} });
+/* 面板握手：插件说「我在面板模式」时补发一次上下文（load 时序竞争兜底） */
+window.addEventListener('message', e => {
+  const d = e.data;
+  if(!d || d.__pwPanelMode !== 1) return;
+  const t = S.tabs.find(x => x._pwPanel && x._pwPanel.frame && x._pwPanel.frame.contentWindow === e.source);
+  if(t) pwPanelPost(t);
+});
 
 /* ---------------- 编辑器内「加载图像」弹窗动作桥 ---------------- */
 window.addEventListener('message', e => {

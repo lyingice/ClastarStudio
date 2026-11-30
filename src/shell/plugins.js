@@ -32,6 +32,8 @@ const PWPlugins = (() => {
     }
   ];
   const ALLOWED_PERMISSIONS = new Set(['library.read','library.write','zip.read','download','network']);
+  /* editorPanels 允许挂载的编辑器（与 editors.js mountEditor 归一化后的 kind 一致） */
+  const EDITOR_KINDS = ['ctex','tex','anim','block','composite','entity','color'];
   let officialCatalog = OFFICIAL.slice();
   let installed = {};          // id -> { manifest, html, source, enabled, installedAt }
   let archives = new Map();    // archiveId -> { entries, at }
@@ -85,6 +87,74 @@ const PWPlugins = (() => {
     document.dispatchEvent(new CustomEvent('pw-plugins-change'));
   }
 
+  /* ---------------- 编辑器面板（editorPanels 贡献点） ----------------
+     插件可以声明若干「编辑器面板」，由 editors.js 在编辑器旁挂成侧栏。
+     面板仍然跑在与工具页完全相同的 sandbox / CSP 里，只多一条「现在是面板模式」的握手消息。 */
+  function normalizeKinds(kinds){
+    const arr = (Array.isArray(kinds) ? kinds : [kinds])
+      .map(k => String(k == null ? '' : k).trim()).filter(Boolean);
+    return arr.filter((k, i) => arr.indexOf(k) === i);
+  }
+  function panelMatchesEditors(pn, kinds){
+    const want = Array.isArray(pn.editors) ? pn.editors.map(k => String(k).trim()) : [];
+    if(!want.length) return true;                       // 省略 editors = 所有编辑器
+    if(!kinds.length) return false;
+    return want.some(k => kinds.indexOf(k) >= 0);
+  }
+  /* 列出某个编辑器可用的面板（只会返回已启用插件的声明） */
+  function editorPanels(kinds){
+    const ks = normalizeKinds(kinds);
+    const out = [];
+    Object.values(installed).forEach(p => {
+      if(!p || p.enabled === false) return;
+      const m = p.manifest || {};
+      (Array.isArray(m.editorPanels) ? m.editorPanels : []).forEach(pn => {
+        if(!panelMatchesEditors(pn, ks)) return;
+        out.push({
+          pluginId:m.id, pluginName:m.name || m.id, pluginVersion:m.version || '',
+          panelId:pn.id, title:pn.title || pn.id,
+          editors:Array.isArray(pn.editors) ? pn.editors.slice() : []
+        });
+      });
+    });
+    return out;
+  }
+  function editorPanelOf(pluginId, panelId){
+    const p = pluginOf(pluginId);
+    if(!p || p.enabled === false) return null;
+    const list = (p.manifest && Array.isArray(p.manifest.editorPanels)) ? p.manifest.editorPanels : [];
+    const pn = list.find(x => x.id === panelId);
+    return pn ? { panel:pn, entry:p } : null;
+  }
+  /* 面板模式引导脚本：告诉插件「你现在跑在面板模式」，并通知宿主可以下发上下文了 */
+  function panelBootstrap(pluginId, panelId){
+    const cfg = JSON.stringify({ __pwPanel:1, pluginId:String(pluginId), panelId:String(panelId) })
+      .replace(/</g, '\\u003c');
+    return '<script id="pw-panel-mode">(function(){' +
+      'var C=' + cfg + ';' +
+      'try{window.__PW_PANEL__=C;' +
+        'if(document.documentElement)document.documentElement.setAttribute("data-pw-panel","1");}catch(e){}' +
+      'function pwPanelHello(){try{parent.postMessage({__pwPanelMode:1,pluginId:C.pluginId,panelId:C.panelId},"*");}catch(e){}}' +
+      'if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",pwPanelHello);}' +
+      'else{pwPanelHello();}' +
+      '})();<\/script>';
+  }
+  /* 面板 iframe 的 srcdoc：和工具页同一套 CSP（cspMeta / injectCSP），
+     引导脚本紧跟 CSP meta 注入，插件自己的脚本执行时就已经能读到面板模式标志 */
+  function panelHTML(pluginId, panelId){
+    const hit = editorPanelOf(pluginId, panelId);
+    if(!hit || !hit.entry.html) return null;
+    const m = hit.entry.manifest || {};
+    const head = cspMeta(m.permissions || []) + panelBootstrap(m.id, hit.panel.id);
+    let html = String(hit.entry.html || '');
+    html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, x => x + head) : head + html;
+    return {
+      html,
+      title:hit.panel.title || hit.panel.id,
+      plugin:{ id:m.id, name:m.name, version:m.version, official:!!m.official }
+    };
+  }
+
   /* ---------------- 安装 ---------------- */
   function normalizeInstallUrl(input){
     let s = String(input || '').trim();
@@ -134,7 +204,27 @@ const PWPlugins = (() => {
     (m.permissions || []).forEach(p => { if(!ALLOWED_PERMISSIONS.has(p)) throw new Error('未知权限：' + p); });
     if(m.tools && !Array.isArray(m.tools)) throw new Error('tools 必须是数组');
     (m.tools || []).forEach(t => { if(!t.id || !t.name) throw new Error('工具缺少 id / name'); });
+    validateEditorPanels(m);
     return true;
+  }
+  function validateEditorPanels(m){
+    if(m.editorPanels && !Array.isArray(m.editorPanels)) throw new Error('editorPanels 必须是数组');
+    const seen = new Set();
+    (m.editorPanels || []).forEach(pn => {
+      if(!pn || typeof pn !== 'object') throw new Error('editorPanels 每一项必须是对象');
+      const id = String(pn.id || '');
+      if(!/^[a-z0-9][a-z0-9._-]{1,63}$/i.test(id)) throw new Error('编辑器面板 id 不合法：' + (id || '(空)'));
+      if(seen.has(id)) throw new Error('编辑器面板 id 重复：' + id);
+      seen.add(id);
+      if(!pn.title || typeof pn.title !== 'string') throw new Error('编辑器面板「' + id + '」缺少 title');
+      if(pn.editors !== undefined){
+        if(!Array.isArray(pn.editors)) throw new Error('编辑器面板「' + id + '」的 editors 必须是数组');
+        pn.editors.forEach(k => {
+          if(typeof k !== 'string' || !k.trim()) throw new Error('编辑器面板「' + id + '」的 editors 只能是非空字符串');
+          if(EDITOR_KINDS.indexOf(k.trim()) < 0) throw new Error('编辑器面板「' + id + '」声明了未知编辑器：' + k);
+        });
+      }
+    });
   }
   function pluginSummary(m){
     const perms = (m.permissions || []).map(p => ({
@@ -239,11 +329,14 @@ const PWPlugins = (() => {
     newTab('plugin', tabTitle, { pluginId, toolId, cardId });
   }
 
-  function injectCSP(html, perms){
-    /* 只有显式声明 network 权限的插件才放宽 connect-src，默认仍然完全断网 */
+  /* 只有显式声明 network 权限的插件才放宽 connect-src，默认仍然完全断网 */
+  function cspMeta(perms){
     const allowNet = Array.isArray(perms) && perms.indexOf('network') >= 0;
     const connect = allowNet ? "connect-src * data: blob:" : "connect-src 'none'";
-    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob: https:; media-src data: blob: https:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; ' + connect + '; form-action \'none\'; base-uri \'none\';">';
+    return '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob: https:; media-src data: blob: https:; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; font-src data:; ' + connect + '; form-action \'none\'; base-uri \'none\';">';
+  }
+  function injectCSP(html, perms){
+    const csp = cspMeta(perms);
     html = String(html || '');
     if(/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, m => m + csp);
     return csp + html;
@@ -792,6 +885,7 @@ const PWPlugins = (() => {
     init, list, tools, tool, pluginOf, isEnabled, openTool,
     openPluginCenter, mountCenter, mount, settingsRowHTML,
     installFromUrl, installFromManifestUrl, installFromZipBlob,
-    setEnabled, remove, refresh
+    setEnabled, remove, refresh,
+    editorPanels, editorPanelOf, panelHTML, validateEditorPanels
   };
 })();
