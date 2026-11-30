@@ -253,6 +253,48 @@
     return out || id;
   }
 
+  /* ================= 生物群系染色（tintindex） =================
+     原版把草、树叶、藤蔓这类贴图做成灰阶，靠模型 faces 里的 "tintindex" 让游戏乘上群系颜色。
+     数据侧已经丢了 tintindex（tools/build_blockmodels.py 的 slim_elements 只保留 tex/uv/rot），
+     所以这里按“贴图名”兜底判断谁要染色 —— 不依赖模型数据，数据补回 tintindex 也不会冲突。
+     只放默认平原色，不做完整群系表；以后要扩展往 BIOME_TINT 加色键、往 TINT_RULES 加名字即可。 */
+  var BIOME_TINT = {
+    grass:   [0x91, 0xBD, 0x59],   /* 平原草地 #91BD59 */
+    foliage: [0x59, 0xAE, 0x30]    /* 平原树叶 #59AE30（游戏里树叶比草更绿更暗，两者不能用同一个色） */
+  };
+  /* 灰阶判定阈值：贴图平均饱和度超过它就算“本来就是彩色的”，一律不染色。
+     这条是硬保险 —— 名字命中但贴图已经上过色的（樱花树叶、杜鹃树叶、甘蔗）不能被二次叠色；
+     stone / 铁块这种同是灰阶但名字不命中的方块，则完全不受影响。 */
+  var TINT_MAX_SAT = 0.15;
+  /* 贴图名 → 色键。顺序有意义：先判树叶，再判草地。 */
+  var TINT_RULES = [
+    ['foliage', /(^|_)leaves$/],
+    ['grass',   /^(grass_block_top|grass|short_grass|tall_grass_top|tall_grass_bottom|fern|large_fern_top|large_fern_bottom|potted_fern|vine|lily_pad|melon_stem|pumpkin_stem|attached_melon_stem|attached_pumpkin_stem)$/]
+  ];
+  /* 贴图路径 / 贴图键 → 贴图名：
+     'assets/minecraft/textures/block/oak_leaves.png' 与 'minecraft:block/oak_leaves' 都得到 'oak_leaves' */
+  function texName(x){
+    if(!x) return '';
+    var s = String(x);
+    var m = /textures\/block\/(.+?)\.png$/i.exec(s);
+    if(m) return m[1];
+    s = s.split(':').pop();
+    return s.replace(/^block\//, '');
+  }
+  /* 一个面要不要染色 → 返回色键（'grass' / 'foliage'）或 null。
+     优先用面的贴图名（数据驱动模型里 slot 就是贴图键，非常精确）；
+     模板模型（MODELS.*）的槽位是 'all' / 'cross' 这种通用名，退一步用方块名判断。 */
+  function tintKindOf(texKey, item){
+    var cands = [texName(texKey)];
+    if(item && item.name) cands.push(String(item.name));
+    for(var c = 0; c < cands.length; c++){
+      var s = cands[c];
+      if(!s) continue;
+      for(var i = 0; i < TINT_RULES.length; i++){ if(TINT_RULES[i][1].test(s)) return TINT_RULES[i][0]; }
+    }
+    return null;
+  }
+
   /* ================= 分类 ================= */
   var CATS = [
     { id:'all', label:'全部' },
@@ -647,11 +689,49 @@
       var g = c.getContext('2d', { willReadFrequently:true });
       g.drawImage(im, 0, 0, n, n);
       var d = g.getImageData(0, 0, n, n).data;
-      var clear = 0;
-      for(var i = 3; i < d.length; i += 4){ if(d[i] < 128) clear++; }
+      var clear = 0, satSum = 0, satN = 0;
+      for(var i = 0; i < d.length; i += 4){
+        if(d[i + 3] < 128){ clear++; continue; }
+        /* 顺手算出平均饱和度：染色前用它确认“这贴图本来是灰阶的”。
+           同一次 getImageData 里做完，不多花一次读像素。 */
+        var mx = Math.max(d[i], d[i + 1], d[i + 2]);
+        var mn = Math.min(d[i], d[i + 1], d[i + 2]);
+        satSum += mx > 0 ? (mx - mn) / mx : 0;
+        satN++;
+      }
       im.__alpha = clear / (n * n);
-    }catch(_){ im.__alpha = 0; }
+      im.__sat = satN ? satSum / satN : 0;
+    }catch(_){ im.__alpha = 0; im.__sat = null; }
     return im.__alpha;
+  }
+  /* 灰阶贴图 × 群系色：乘法混合（RGB 各乘对应分量，alpha 保持原样）。
+     结果按 (贴图, 颜色) 缓存在图片对象上，一张贴图只算一次，所有面共用。
+     multiply 会把透明像素也变成不透明，所以最后用 destination-in 按原图 alpha 收一次口。 */
+  function tintedImage(im, tint){
+    var key = tint[0] + ',' + tint[1] + ',' + tint[2];
+    var cache = im.__pwTint || (im.__pwTint = {});
+    if(cache[key]) return cache[key];
+    var w = im.naturalWidth || im.width, h = im.naturalHeight || im.height;
+    if(!w || !h) return im;
+    var c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    var g = c.getContext('2d');
+    g.drawImage(im, 0, 0, w, h);
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = 'rgb(' + tint[0] + ',' + tint[1] + ',' + tint[2] + ')';
+    g.fillRect(0, 0, w, h);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(im, 0, 0, w, h);
+    g.globalCompositeOperation = 'source-over';
+    cache[key] = c;
+    return c;
+  }
+  /* 面级染色判定：色键命中 + 贴图确实是灰阶，两条都满足才返回颜色，否则 null（一个像素都不动） */
+  function faceTint(kind, img){
+    if(!kind || !img) return null;
+    if(img.__alpha === undefined) textureAlpha(img);   /* 顺便把 __sat 算出来 */
+    if(img.__sat == null || !(img.__sat <= TINT_MAX_SAT)) return null;
+    return BIOME_TINT[kind] || null;
   }
   function render3D(it, size){
     var md = it.modelData || MODELS[it.model] || MODELS.cube_all;
@@ -689,7 +769,8 @@
         /* 元素自身的旋转（锁链的 45°、拉杆的 45°、墙火把的 22.5°…）以前完全没实现，
            所以锁链被画成两张零厚度的平面、拉杆永远是竖直的 */
         if(el.rot) pts = pts.map(function(p){ return rotateElementPoint(p, el.rot); });
-        faces.push({ pts:pts, tex:tex, dbl:faceAlpha(tex) > 0.02, slot:f.slot, uv:f.uv });
+        faces.push({ pts:pts, tex:tex, dbl:faceAlpha(tex) > 0.02, slot:f.slot, uv:f.uv,
+                     tint:faceTint(tintKindOf(f.slot, it), tex) });
       });
     });
     (md.planes || []).forEach(function(pl){
@@ -698,7 +779,8 @@
       var pts = pl.points.map(function(p){
         return pl.rotateY ? rotateY(p, pl.rotateY, 8, 8) : p.slice();
       });
-      faces.push({ pts:pts, tex:tex, dbl:true, slot:pl.slot });
+      faces.push({ pts:pts, tex:tex, dbl:true, slot:pl.slot,
+                   tint:faceTint(tintKindOf(pl.slot, it), tex) });
     });
     /* display.gui：模型自带 GUI 取景时按它平移/缩放/旋转（数据里有 gui 才走这条路） */
     if(it.gui){
@@ -716,7 +798,8 @@
       if(anyIm){
         FACE_ORDER.forEach(function(dir){
           var pts = BOX_FACES[dir].map(function(v){ return [v[0] * 16, v[1] * 16, v[2] * 16]; });
-          faces.push({ pts:pts, tex:anyIm, dbl:false, slot:'', uv:null });
+          faces.push({ pts:pts, tex:anyIm, dbl:false, slot:'', uv:null,
+                       tint:faceTint(tintKindOf('', it), anyIm) });
         });
       }
     }
@@ -767,7 +850,7 @@
       var pp = f.pts.map(function(p){ return proj(view(p)); });
       var z = (pp[0][2] + pp[1][2] + pp[2][2] + pp[3][2]) / 4;
       var a = it.animSlots && it.animSlots[f.slot];
-      list.push({ poly:pp, tex:f.tex, bright:faceBright(f.pts), z:z, dbl:f.dbl, frameH: a ? a.w : 0, uv:f.uv });
+      list.push({ poly:pp, tex:f.tex, bright:faceBright(f.pts), z:z, dbl:f.dbl, frameH: a ? a.w : 0, uv:f.uv, tint:f.tint });
     });
     list.sort(function(a, b){ return a.z - b.z; });
 
@@ -805,7 +888,8 @@
       return true;
     }
     list.forEach(function(f){
-      var ok = drawTex(f.poly, f.tex, f.frameH, f.uv);
+      /* tintindex 染色：命中染色的面用乘法混合后的贴图，其余面沿用原图（f.tint 为空即原样） */
+      var ok = drawTex(f.poly, f.tint ? tintedImage(f.tex, f.tint) : f.tex, f.frameH, f.uv);
       if(!ok){
         ctx.save(); path(f.poly); ctx.fillStyle = '#6d6d6d'; ctx.fill(); ctx.restore();
         return;
