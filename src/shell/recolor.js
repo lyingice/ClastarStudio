@@ -758,6 +758,8 @@ function recolorRefreshAssets(t, initial){
   const pane = t._pane;
   if(!pane) return;
   const q = s => pane.querySelector(s);
+  /* 编辑器里可能还有未落盘的新纹理：先静默保存，避免换色读到空白旧数据 */
+  if(typeof flushAllDirtyEditors === 'function') flushAllDirtyEditors();
   const assets = recolorAllAssets();
   st.assets = assets;
   const sel = q('#recAsset');
@@ -818,6 +820,8 @@ function recolorLoadAsset(t, id, opts){
   const pane = t._pane;
   if(!pane) return;
   const q = s => pane.querySelector(s);
+  const peek = recolorAssetById(id);
+  if(peek && typeof flushDirtyCardEditors === 'function') flushDirtyCardEditors(peek.cardId, true);
   const asset = recolorAssetById(id);
   if(!asset){
     recolorRefreshAssets(t, false);
@@ -1347,6 +1351,17 @@ function recolorApply(t){
     toast('当前容差下没有像素被替换，试试提高容差');
     return;
   }
+  /* 先把编辑器里的最新纹理落盘；如果源图因此变化，重新载入让用户确认 */
+  if(typeof flushDirtyCardEditors === 'function' && !flushDirtyCardEditors(st.asset.cardId, true)){
+    toast('这张卡还有未保存的编辑器修改，请先保存或还原再换色');
+    return;
+  }
+  const fresh = recolorAssetById(st.assetId);
+  if(fresh && st.asset && fresh.data !== st.asset.data){
+    toast('已同步编辑器里的最新纹理，请确认预览后再应用');
+    recolorLoadAsset(t, st.assetId, {auto:false, keepLast:true});
+    return;
+  }
   const dirty = recolorDirectTabs(st.asset.cardId).filter(tab => tab._dirty);
   if(dirty.length){
     toast('这张卡还有未保存的编辑器修改，请先保存或还原再换色');
@@ -1409,6 +1424,7 @@ function openRecolorTool(cardId, slot){
     const hit = findCardAnywhere(cardId);
     card = hit && hit.card;
     if(card){
+      if(typeof flushDirtyCardEditors === 'function') flushDirtyCardEditors(card.id, true);
       const assets = recolorCardAssets(card, hit.ws);
       if(!assets.length){
         toast('这张卡没有可换色的纹理');

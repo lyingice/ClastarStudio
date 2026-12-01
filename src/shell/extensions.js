@@ -15,7 +15,7 @@ const PWExtensions = (() => {
       open:() => openColorStudio()
     },
     {
-      id:'recolor', name:'一键换色', kind:'tool', icon:'brush', version:'1.1.0',
+      id:'recolor', name:'一键换色', kind:'tool', icon:'brush', version:'1.1.1',
       desc:'自动配色、实时预览、换色保存',
       official:true,
       open:() => openRecolorTool()

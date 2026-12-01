@@ -1,5 +1,5 @@
 /* 像素工坊 PWA：离线缓存。发布新版本时把 CACHE 的版本号一起改掉。 */
-const CACHE = 'pixel-workshop-v1.1.0-texture-preview';
+const CACHE = 'pixel-workshop-v1.1.1';
 const ASSETS = [
   './src/vendor/three.min.js',
   './src/shell/structure-nbt.js',
@@ -63,7 +63,7 @@ const ASSETS = [
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE).then(cache => cache.addAll(ASSETS.map(url => new Request(url, {cache:'reload'})))).then(() => self.skipWaiting())
   );
 });
 
@@ -84,7 +84,7 @@ self.addEventListener('fetch', event => {
   /* 页面导航走网络优先，避免开发时被旧缓存挡住；离线再回退缓存 */
   if(event.request.mode === 'navigate'){
     event.respondWith(
-      fetch(event.request).then(resp => {
+      fetch(event.request, {cache:'reload'}).then(resp => {
         if(!resp.ok) return resp;
         try{ const copy = resp.clone(); caches.open(CACHE).then(c => c.put(event.request, copy)); }catch(e){}
         return resp;
@@ -97,7 +97,7 @@ self.addEventListener('fetch', event => {
   try{ sameOrigin = new URL(event.request.url).origin === location.origin; }catch(e){}
   if(sameOrigin && /\.(?:js|css|html|json)$/i.test(path)){
     event.respondWith(
-      fetch(event.request).then(resp => {
+      fetch(event.request, {cache:'reload'}).then(resp => {
         if(!resp.ok) return resp;
         try{ const copy = resp.clone(); caches.open(CACHE).then(c => c.put(event.request, copy)); }catch(e){}
         return resp;

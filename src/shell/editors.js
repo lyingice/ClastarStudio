@@ -596,6 +596,7 @@ function blockMaterialBridge(){
     const info = texInfo[slot];
     return info ? {w:info.w, h:info.h} : null;
   };
+  window.BS.currentSlot = () => state.sel || (model.slots[0] && model.slots[0].key) || null;
 }
 function textureImportBridge(){
   const open = openLoadImgModal;
@@ -980,7 +981,7 @@ window.addEventListener('message', e => {
   if(!d || d.__pwCtex !== 1) return;
   if(d.type === 'dirty'){
     const ct = S.tabs.find(x => isTextureEditor(x.kind) && x._textureReady && x._frame && x._frame.contentWindow === e.source);
-    if(ct) markDirty(ct);
+    if(ct){ markDirty(ct); schedulePaintAutoApply(ct); }
   }
 });
 window.addEventListener('message', e => {
@@ -988,12 +989,12 @@ window.addEventListener('message', e => {
   if(!d || d.__pwBlock !== 1) return;
   if(d.type === 'dirty' && d.__pwCtex){
     const ct = S.tabs.find(x => isTextureEditor(x.kind) && x._textureReady && x._frame && x._frame.contentWindow === e.source);
-    if(ct) markDirty(ct);
+    if(ct){ markDirty(ct); schedulePaintAutoApply(ct); }
     return;
   }
   if(d.type === 'dirty'){
     const t = S.tabs.find(x => x.kind === 'block' && x._frame && x._frame.contentWindow === e.source);
-    if(t) markDirty(t);
+    if(t){ markDirty(t); scheduleEditorAutoSave(t); }
   } else if(d.type === 'paint'){
     const bt = S.tabs.find(x => x.kind === 'block' && x._frame && x._frame.contentWindow === e.source);
     if(bt) openBlockPaint(bt, d);
@@ -1019,7 +1020,7 @@ window.addEventListener('message', e => {
   if(!d || d.__pwArmor !== 1) return;
   if(d.type === 'dirty'){
     const t = S.tabs.find(x => x.kind === 'entity' && x._frame && x._frame.contentWindow === e.source);
-    if(t) markDirty(t);
+    if(t){ markDirty(t); scheduleEditorAutoSave(t); }
   } else if(d.type === 'paint'){
     const et = S.tabs.find(x => x.kind === 'entity' && x._frame && x._frame.contentWindow === e.source);
     if(et) openArmorPaint(et, d);
@@ -1056,7 +1057,7 @@ window.addEventListener('message', e => {
     }
   } else if(d.type === 'dirty'){
     const t = S.tabs.find(x => x.kind === 'composite' && x._frame && x._frame.contentWindow === e.source);
-    if(t) markDirty(t);
+    if(t){ markDirty(t); scheduleEditorAutoSave(t); }
   } else if(d.type === 'paint'){
     const ct = S.tabs.find(x => x.kind === 'composite' && x._frame && x._frame.contentWindow === e.source);
     if(ct) openCompositePaint(ct, d);
@@ -1205,7 +1206,14 @@ function injectEditorActions(fr, t){
         }
         else if(act === 'recolor'){
           if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('recolor')){ toast('「一键换色」已在设置里关闭'); return; }
-          openRecolorTool(t.payload.id);
+          let slot = null;
+          if(t.kind === 'block'){
+            try{
+              const key = fr.contentWindow.BS && fr.contentWindow.BS.currentSlot && fr.contentWindow.BS.currentSlot();
+              if(key) slot = 'block:' + key;
+            }catch(_){}
+          }
+          openRecolorTool(t.payload.id, slot);
         }
         else if(act === 'library') openEditorLibrary(fr, t);
         else revertEditorTab(t);
@@ -1275,6 +1283,85 @@ function clearDirty(t){
   t._dirty = false;
   const el = document.querySelector('.tab[data-tab="' + t.id + '"]');
   if(el) el.classList.remove('dirty');
+}
+/* ---------------- 自动保存 ----------------
+   3D 编辑器（方块 / 复合方块 / 实体）停止改动 0.8s 后写回卡片；
+   方块/机械动力的绘画标签停止改动 1.5s 后自动应用回父编辑器。
+   这样关闭标签或重新打开时，动画帧与 .mcmeta 参数不会退回默认值。 */
+const autoSaveTimers = new WeakMap();
+const paintApplyTimers = new WeakMap();
+function isPaintTab(t){
+  return !!(t && t.payload && (t.payload.blockPaint || t.payload.createPaint ||
+    t.payload.compositePaint || t.payload.armorPaint));
+}
+function isModelEditorTab(t){
+  return !!(t && t.payload && t.payload.id &&
+    (t.kind === 'block' || t.kind === 'composite' || t.kind === 'entity'));
+}
+function scheduleEditorAutoSave(t){
+  if(!isModelEditorTab(t)) return;
+  clearTimeout(autoSaveTimers.get(t));
+  autoSaveTimers.set(t, setTimeout(() => {
+    autoSaveTimers.delete(t);
+    if(!t._dirty || !t._frame || !t._frame.contentWindow) return;
+    try{ saveEditorTab(t, {silent:true}); }catch(e){ console.warn('auto save failed', e); }
+  }, 800));
+}
+function flushEditorAutoSave(t){
+  if(!t || !t._dirty || !isModelEditorTab(t)) return false;
+  try{ return saveEditorTab(t, {silent:true}) !== false; }
+  catch(_){ return false; }
+}
+function schedulePaintAutoApply(t){
+  if(!t || !t._dirty || !isPaintTab(t)) return;
+  clearTimeout(paintApplyTimers.get(t));
+  paintApplyTimers.set(t, setTimeout(() => {
+    paintApplyTimers.delete(t);
+    if(!t._dirty || !t._frame) return;
+    try{
+      const w = t._frame.contentWindow;
+      if(w && w.CT && typeof w.CT.isBusy === 'function' && w.CT.isBusy()){
+        schedulePaintAutoApply(t);   /* 正在画/有浮动选区：等这次操作结束再落盘 */
+        return;
+      }
+    }catch(_){}
+    autoApplyPaint(t, {close:false, silent:true});
+  }, 1500));
+}
+function autoApplyPaint(t, opts){
+  if(!t || !t.payload) return false;
+  if(t.payload.blockPaint) return applyPaintToBlock(t, opts);
+  if(t.payload.createPaint) return applyPaintToCreate(t, opts);
+  return false;
+}
+function flushPaintTab(t){
+  if(!t || !t._dirty || !isPaintTab(t)) return false;
+  if(!(t.payload.blockPaint || t.payload.createPaint)) return false;
+  return autoApplyPaint(t, {close:false, silent:true}) !== false;
+}
+/* 把某张卡关联的编辑器改动先落盘，供换色等工具读取最新纹理。
+   force=true 时即使脏标记还没到（刚改完立刻点换色）也会取一次快照。 */
+function flushDirtyCardEditors(cardId, force){
+  if(!cardId) return true;
+  let ok = true;
+  S.tabs.filter(t => t.payload && t.payload.id === cardId && (force || t._dirty)).forEach(t => {
+    try{
+      if(isTextureEditor(t.kind)){
+        if(!t._textureReady || saveEditorTab(t, {silent:true}) === false) ok = false;
+      }else if(isModelEditorTab(t)){
+        if(saveEditorTab(t, {silent:true}) === false) ok = false;
+      }
+    }catch(_){ ok = false; }
+  });
+  return ok;
+}
+function flushAllDirtyEditors(){
+  const ids = [...new Set(S.tabs
+    .filter(t => t._dirty && t.payload && t.payload.id && t.kind !== 'recolor')
+    .map(t => t.payload.id))];
+  let ok = true;
+  ids.forEach(id => { if(!flushDirtyCardEditors(id)) ok = false; });
+  return ok;
 }
 
 /* 把编辑器当前画面（或整条动画）写回仓库里的那张卡 */
@@ -1434,12 +1521,17 @@ function openBlockPaint(bt, d){
   };
   newTab('tex', payload.name, payload);
 }
-function applyPaintToBlock(t){
+function applyPaintToBlock(t, opts){
+  const close = !(opts && opts.close === false);
+  const silent = !!(opts && opts.silent);
   const fr = t._frame;
   const bp = t.payload && t.payload.blockPaint;
-  if(!fr || !bp) return;
+  if(!fr || !bp) return false;
   const bt = S.tabs.find(x => x.id === bp.blockTab);
-  if(!bt || !bt._frame){ toast('方块标签已经关闭，贴图没有应用'); return; }
+  if(!bt || !bt._frame){
+    if(!silent) toast('方块标签已经关闭，贴图没有应用');
+    return false;
+  }
   try{
     const win = fr.contentWindow;
     const {w, h, frames} = win.CT.getSize();
@@ -1449,10 +1541,18 @@ function applyPaintToBlock(t){
     if(url === 'data:,') throw new Error('画布过大，无法生成 PNG');
     bt._frame.contentWindow.BS.setMaterial(bp.slot, url, animation);
     clearDirty(t);
-    activateTab(bt.id);
-    closeTab(t.id, true);
-    toast('已应用回方块：' + bp.name);
-  }catch(e){ toast('应用失败：' + (e && e.message || '未知错误')); }
+    try{ win.CT.markSaved(); }catch(_){}   /* 重置编辑器的 dirtyFlag，否则之后的改动不会再发脏消息 */
+    if(close){
+      activateTab(bt.id);
+      closeTab(t.id, true);
+    }
+    if(!silent) toast('已应用回方块：' + bp.name);
+    return true;
+  }catch(e){
+    if(!silent) toast('应用失败：' + (e && e.message || '未知错误'));
+    else console.warn('auto apply block paint failed', e);
+    return false;
+  }
 }
 
 /* ---------------- 盔甲材质的绘画标签（64×32，用自定义画布编辑） ---------------- */
@@ -1549,12 +1649,17 @@ function openCreatePaint(pt, d){
   }else if(kind === 'ctex') payload.ctex = {w,h};
   newTab(kind, payload.name, payload);
 }
-function applyPaintToCreate(t){
+function applyPaintToCreate(t, opts){
+  const close = !(opts && opts.close === false);
+  const silent = !!(opts && opts.silent);
   const fr = t._frame;
   const cp = t.payload && t.payload.createPaint;
-  if(!fr || !cp) return;
+  if(!fr || !cp) return false;
   const pt = S.tabs.find(x => x.id === cp.pluginTab);
-  if(!pt || !pt._pluginFrame){ toast('机械动力标签已经关闭，贴图没有应用'); return; }
+  if(!pt || !pt._pluginFrame){
+    if(!silent) toast('机械动力标签已经关闭，贴图没有应用');
+    return false;
+  }
   try{
     const editor = fr.contentWindow.CT;
     const cv = editor.buildStripCanvas();
@@ -1567,27 +1672,36 @@ function applyPaintToCreate(t){
       data:{cardId:cp.cardId, slotKey:cp.slotKey, data:url, mcmeta}
     }, '*');
     clearDirty(t);
-    activateTab(pt.id);
-    closeTab(t.id, true);
-    toast('已应用回机械动力：' + cp.name);
-  }catch(e){ toast('应用失败：' + (e && e.message || '未知错误')); }
+    try{ editor.markSaved(); }catch(_){}
+    if(close){
+      activateTab(pt.id);
+      closeTab(t.id, true);
+    }
+    if(!silent) toast('已应用回机械动力：' + cp.name);
+    return true;
+  }catch(e){
+    if(!silent) toast('应用失败：' + (e && e.message || '未知错误'));
+    else console.warn('auto apply create paint failed', e);
+    return false;
+  }
 }
 
-function saveEditorTab(t){
+function saveEditorTab(t, opts){
+  const silent = !!(opts && opts.silent);
   const fr = t._frame;
-  if(!fr || !fr.contentWindow){ toast('编辑器还没准备好'); return; }
+  if(!fr || !fr.contentWindow){ if(!silent) toast('编辑器还没准备好'); return false; }
   if(isTextureEditor(t.kind)){
-    if(!t._textureReady){ toast('编辑器还没准备好'); return; }
+    if(!t._textureReady){ if(!silent) toast('编辑器还没准备好'); return false; }
     try{
       saveTextureEditor(fr, t);
-    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); }
-    return;
+      return true;
+    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); return false; }
   }
   if(t.kind === 'composite'){
     try{
       const snap = fr.contentWindow.CS.snapshot();
       const hit = findCardAnywhere(t.payload && t.payload.id);
-      if(!hit){ toast('这张卡已经不在仓库里了'); return; }
+      if(!hit){ if(!silent) toast('这张卡已经不在仓库里了'); return false; }
       const c = hit.card;
       c.composite = snap.composite;
       c.thumb = snap.thumb;
@@ -1595,18 +1709,18 @@ function saveEditorTab(t){
       c.meta = snap.meta + ' · 刚刚';
       c.anim = false;
       delete c.block; delete c.armor; delete c.full; delete c.colors; delete c.ctex;
-      saveData();
+      if(!saveData()) return false;
       clearDirty(t);
       if($('#catList')) refreshList();
-      toast('已保存回仓库');
-    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); }
-    return;
+      if(!silent) toast('已保存回仓库');
+      return true;
+    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); return false; }
   }
   if(t.kind === 'entity'){
     try{
       const snap = fr.contentWindow.ES.snapshot();
       const hit = findCardAnywhere(t.payload && t.payload.id);
-      if(!hit){ toast('这张卡已经不在仓库里了'); return; }
+      if(!hit){ if(!silent) toast('这张卡已经不在仓库里了'); return false; }
       const c = hit.card;
       c.armor = snap.armor;
       c.thumb = snap.thumb;
@@ -1615,31 +1729,32 @@ function saveEditorTab(t){
       c.meta = snap.meta + ' · 刚刚';
       c.anim = false;
       delete c.block; delete c.full; delete c.colors; delete c.ctex;
-      saveData();
+      if(!saveData()) return false;
       clearDirty(t);
       if($('#catList')) refreshList();
-      toast('已保存回仓库');
-    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); }
-    return;
+      if(!silent) toast('已保存回仓库');
+      return true;
+    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); return false; }
   }
   if(t.kind === 'block'){
     try{
       const snap = fr.contentWindow.BS.snapshot();
       const hit = findCardAnywhere(t.payload && t.payload.id);
-      if(!hit){ toast('这张卡已经不在仓库里了'); return; }
+      if(!hit){ if(!silent) toast('这张卡已经不在仓库里了'); return false; }
       const c = hit.card;
       c.block = snap.block;
       c.thumb = snap.thumb;
       c.badge = '方块';
       c.meta = snap.meta + ' · 刚刚';
       delete c.full; delete c.colors;
-      saveData();
+      if(!saveData()) return false;
       clearDirty(t);
       if($('#catList')) refreshList();
-      toast('已保存回仓库');
-    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); }
-    return;
+      if(!silent) toast('已保存回仓库');
+      return true;
+    }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); return false; }
   }
+  return false;
 }
 
 function saveTextureEditor(fr, t){

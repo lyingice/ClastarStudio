@@ -193,9 +193,9 @@ const PWShortcuts = (() => {
             line:'editor.line', rect:'editor.rect', ellipse:'editor.ellipse', move:'editor.move', select:'editor.select' }
         : { pencil:'editor.brush', eraser:'editor.eraser', bucket:'editor.bucket', picker:'editor.picker',
             line:'editor.line', rect:'editor.rect', ellipse:'editor.ellipse', move:'editor.move', select:'editor.select' };
-      const selector = isTexUnified ? '#tools [data-tool]' : '#toolSeg [data-v]';
+      const selector = isTexUnified ? '#tools [data-tool], #shapeKindSeg [data-shape]' : '#toolSeg [data-v]';
       d.querySelectorAll(selector).forEach(btn => {
-        const key = isTexUnified ? btn.dataset.tool : btn.dataset.v;
+        const key = isTexUnified ? (btn.dataset.shape || btn.dataset.tool) : btn.dataset.v;
         const id = map[key];
         if(!id) return;
         const base = btn.dataset.pwBaseTitle !== undefined ? btn.dataset.pwBaseTitle : (btn.getAttribute('title') || btn.textContent.trim());
@@ -248,7 +248,9 @@ const PWShortcuts = (() => {
         if(!combo) return;
         for(const [id, tool] of Object.entries(toolMap)){
           if(keyFor(id) === combo){
-            const btn = w.document.querySelector(selFmt + tool + '"]');
+            const isShape = isTexUnified && (tool === 'rect' || tool === 'ellipse');
+            const selector = isShape ? '#shapeKindSeg [data-shape="' : selFmt;
+            const btn = w.document.querySelector(selector + tool + '"]');
             if(btn){ e.preventDefault(); btn.click(); }
             return;
           }

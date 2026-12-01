@@ -131,6 +131,69 @@ for (let i = 0; i < gifResult.bytes.length - 5; i++) {
 }
 ok('GIF 文件写入每帧时长', JSON.stringify(gceDelays) === '[25,10,10]');
 
+/* ---------- 6. 自定义纹理选区 ---------- */
+const ctexEmbedded = fs.readFileSync(path.join(ROOT, 'src/embedded/ctex.js'), 'utf8');
+const ctexBase64 = ctexEmbedded.match(/window\.EMBEDDED_SOURCES\["ctex"\]\s*=\s*"([A-Za-z0-9+/=]+)"/)?.[1];
+if (!ctexBase64) throw new Error('找不到编码后的 ctex HTML');
+const ctexHtml = Buffer.from(ctexBase64, 'base64').toString('utf8');
+const ctexScript = ctexHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+if (!ctexScript) throw new Error('找不到 ctex 经典脚本');
+const selectionSrc = ['selectionBounds', 'maskFromDrag', 'maskFromColor', 'combineSelectionMasks'].map(name => {
+  const declaration = ctexScript.match(new RegExp(`^function ${name}\\([^\\n]*\\{[\\s\\S]*?^\\}`, 'm'))?.[0];
+  if (!declaration) throw new Error('找不到 ctex 选区函数 ' + name);
+  return declaration;
+}).join('\n');
+
+let activePixels;
+const selectionVm = vm.createContext({ W: 5, H: 4, Uint8Array, dataBuf: () => activePixels });
+const { maskFromDrag, maskFromColor, combineSelectionMasks } = vm.runInContext(
+  `${selectionSrc}\n({ maskFromDrag, maskFromColor, combineSelectionMasks })`, selectionVm
+);
+function checkMask(name, mask, ...rows) {
+  const actual = Array.from(mask).join(',');
+  const expected = [...rows.join('')].join(',');
+  ok('ctex ' + name, mask instanceof Uint8Array && actual === expected, `预期 ${expected}，实际 ${actual}`);
+}
+
+checkMask('矩形反向拖动并裁剪', maskFromDrag({ mode: 'rect', x0: 2, y0: 2, x1: -1, y1: 1 }),
+  '00000', '11100', '11100', '00000');
+checkMask('偶数尺寸椭圆选区对称', maskFromDrag({ mode: 'ellipse', x0: 0, y0: 0, x1: 3, y1: 3 }),
+  '01100', '11110', '11110', '01100');
+checkMask('单像素椭圆选区', maskFromDrag({ mode: 'ellipse', x0: 4, y0: 3, x1: 4, y1: 3 }),
+  '00000', '00000', '00000', '00001');
+const lassoDrag = { mode: 'lasso', x0: 0, y0: 0, x1: 0, y1: 3 };
+checkMask('套索闭合凹多边形并裁剪', maskFromDrag({ ...lassoDrag,
+  path: [[-0.2, 0.2], [3.8, 0.2], [3.8, 1.2], [1.8, 1.2], [1.8, 3.8], [-0.2, 3.8]]
+}), '11110', '11000', '11000', '11000');
+checkMask('两点套索选区为空', maskFromDrag({ ...lassoDrag, path: [[0.2, 0.2], [0.2, 3.8]] }),
+  '00000', '00000', '00000', '00000');
+
+selectionVm.W = 4;
+selectionVm.H = 3;
+const seed = [40, 50, 60, 128];
+activePixels = Uint8ClampedArray.from([
+  ...seed, 45, 45, 65, 128, 40, 50, 66, 128, ...seed,
+  46, 50, 60, 128, ...seed, 40, 50, 60, 127, 90, 80, 70, 0,
+  10, 20, 30, 0, 40, 56, 60, 128, ...seed, 0, 0, 0, 0
+]);
+checkMask('魔棒仅走四邻且容差包含临界值', maskFromColor(0, 0, 5, true), '1100', '0100', '0000');
+checkMask('全画布颜色匹配逐通道计算且 alpha 必须相同', maskFromColor(0, 0, 5, false), '1101', '0100', '0010');
+checkMask('零容差精确匹配', maskFromColor(0, 0, 0, false), '1001', '0100', '0010');
+checkMask('透明像素忽略 RGB 且连通不跨行', maskFromColor(3, 1, 0, true), '0000', '0001', '0001');
+checkMask('全画布颜色匹配包含不相连的透明像素', maskFromColor(3, 1, 0, false), '0000', '0001', '1001');
+activePixels = new Uint8ClampedArray(4 * selectionVm.W * selectionVm.H);
+checkMask('魔棒使用当前像素缓冲区', maskFromColor(0, 0, 0, false), '1111', '1111', '1111');
+
+const baseMask = Uint8Array.of(1, 1, 0, 0);
+const nextMask = Uint8Array.of(0, 1, 1, 0);
+for (const [op, withBase, withoutBase] of [
+  ['new', '0110', '0110'], ['add', '1110', '0110'],
+  ['sub', '1000', '0000'], ['int', '0100', '0000']
+]) {
+  checkMask('合并选区 ' + op, combineSelectionMasks(baseMask, nextMask, op), withBase);
+  checkMask('从空集合合并选区 ' + op, combineSelectionMasks(null, nextMask, op), withoutBase);
+}
+
 /* ---------- 结果 ---------- */
 console.log('\n' + (fail === 0 ? 'SMOKE PASS' : 'SMOKE FAIL') + '  pass=' + pass + ' fail=' + fail);
 if (fail) {

@@ -43,7 +43,7 @@ function paintIcons(root){
 /* ============================================================
    数据
    ============================================================ */
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const THEMES = [
   {id:'grass',    name:'草原绿',  c:['#4c9a2a','#6fc244','#2f6b1a']},
   {id:'diamond',  name:'钻石蓝',  c:['#2fa8c9','#5fd2ee','#186f88']},
@@ -139,9 +139,17 @@ function syncNav(){
 function closeTab(id, force){
   const target = S.tabs.find(t => t.id === id);
   if(target && target._dirty && !force){
-    confirmDialog('关闭标签页', '「' + target.title + '」还有没保存的修改，关闭后这些修改会丢掉。', '仍然关闭',
-      () => closeTab(id, true));
-    return;
+    /* 自动保存：3D 编辑器直接写回卡片，方块/机械动力绘画标签先应用回父编辑器 */
+    let flushed = false;
+    try{
+      if(typeof flushEditorAutoSave === 'function' && flushEditorAutoSave(target)) flushed = true;
+      else if(typeof flushPaintTab === 'function' && flushPaintTab(target)) flushed = true;
+    }catch(_){}
+    if(!flushed){
+      confirmDialog('关闭标签页', '「' + target.title + '」还有没保存的修改，关闭后这些修改会丢掉。', '仍然关闭',
+        () => closeTab(id, true));
+      return;
+    }
   }
   const i = S.tabs.findIndex(t => t.id === id);
   if(i < 0) return;
