@@ -136,7 +136,9 @@
   .card.sel::after{content:'';position:absolute;inset:-2px;box-shadow:0 0 0 2px var(--accent-a);pointer-events:none}
   .thumb{position:relative;aspect-ratio:1/1;background:#242424;border:2px solid var(--edge2);
     box-shadow:inset 0 0 0 2px #101010;overflow:hidden;display:grid;place-items:center}
-  .thumb canvas{width:100%;height:100%;image-rendering:pixelated;display:block}
+  .thumb canvas,.thumb img,.lib-row .lt img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;display:block}
+  pw-texture-preview{display:block;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
+  pw-texture-preview canvas{display:block;width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
   .badge{position:absolute;left:2px;top:2px;background:#000000a8;color:#d8d8d8;font-size:9px;
     padding:1px 5px;letter-spacing:.6px;border:1px solid #00000090}
   .cname{margin-top:7px;font-size:12.5px;color:#f0f0f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -387,7 +389,7 @@
     opacity:0;pointer-events:none;transition:opacity .16s, transform .16s;z-index:120;
     box-shadow:0 8px 24px #000a}
   .toast.on{opacity:1;transform:translateX(-50%)}
-  .tip{position:fixed;background:var(--blue);color:#fff;font-size:11.5px;padding:4px 9px;
+  .tip{position:fixed;background:#303030;color:#ededed;font-size:11.5px;padding:4px 9px;
     border:2px solid var(--line);pointer-events:none;opacity:0;z-index:130;transition:opacity .1s;
     white-space:nowrap;box-shadow:0 4px 12px #0008}
   .tip.on{opacity:1}
@@ -487,7 +489,7 @@
   .li-head{display:flex;align-items:center;gap:12px;padding-bottom:10px;margin-bottom:10px;border-bottom:2px solid #1e1e1e}
   .li-thumb{width:52px;height:52px;flex:0 0 52px;border:2px solid #101010;
     background:repeating-conic-gradient(#2a2a2a 0 25%,#1e1e1e 0 50%) 50%/12px 12px;display:grid;place-items:center;overflow:hidden}
-  .li-thumb canvas{max-width:100%;max-height:100%;image-rendering:pixelated}
+  .li-thumb img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
   .li-meta{min-width:0;flex:1}
   .li-name{font-size:13px;font-weight:700;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .li-dim{font-size:11.5px;color:#b2b2b2;margin-top:2px}

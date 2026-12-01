@@ -6,6 +6,9 @@
 <title>机械动力方块扩展</title>
 <style>
   :root{
+    color-scheme:dark;
+    scrollbar-color:#535353 #242424;
+    scrollbar-width:thin;
     --bg:#1a1a1a;--bg2:#242424;--bg3:#303030;--panel:#3a3a3a;
     --line:#101010;--line2:#1b1b1b;--txt:#f2f2f2;--muted:#9a9a9a;--dim:#7d7d7d;
     --accent:#4c9a2a;--accent2:#6fc244;--accentd:#2f6b1a;--warn:#f0b35b;--bad:#d85b5b;
@@ -52,8 +55,10 @@
   .chips{display:flex;gap:3px;flex-wrap:wrap;margin-bottom:5px}
   .chip{height:22px;padding:0 6px;background:#373737;border:1px solid #151515;color:#bbb;font-size:9px}
   .chip.on{background:var(--accent);border-color:var(--accentd);color:#fff}
+  .family-list,.detail,.state-list,.branch-tabs,.modal-box{scrollbar-color:#535353 #242424;scrollbar-width:thin}
   .family-list{flex:1;min-height:80px;overflow:auto;display:flex;flex-direction:column;gap:3px;padding-right:2px}
   .family-list.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));grid-auto-rows:52px;gap:4px;align-content:start;padding:3px;background:#202020;border:1px solid #121212}
+  .family-list.grid > .hint{grid-column:1/-1}
   .list-tools{display:flex;align-items:center;gap:4px;margin:4px 0 5px;font-size:9px;color:#8f8f8f}
   .list-tools .chip{height:22px;padding:0 6px;font-size:9px}
   .list-tools span{margin-left:auto;color:#aaa}
@@ -117,8 +122,10 @@
   #previewAngleBox{display:inline-flex;align-items:center;gap:4px}
   #previewGridBox{display:inline-flex;align-items:center;gap:4px}
   #pvPlaceBox{display:inline-flex;align-items:center;gap:4px}
-  #pvPlaceBox input[type=number]{width:34px;height:22px;padding:0 3px;font:11px ui-monospace,Consolas,monospace;
-    background:#232830;color:#e6e9ef;border:1px solid #3a3f4a;border-radius:3px;text-align:center}
+  #pvPlacePanel{margin-bottom:8px}
+  .place-controls{justify-content:center;margin-bottom:5px}
+  .place-controls input[type=number]{width:44px;height:24px;padding:0 2px;font:11px var(--mono);background:#202020;border:1px solid #444;color:var(--txt)}
+  .place-hint{text-align:center;margin:5px 0 0}
   #pvPlaceBox .chk{gap:4px;font-size:12px}
   .place-grid{display:grid;gap:4px;margin:0 auto;max-width:320px}
   .place-cell{height:44px;padding:2px;font:10px ui-monospace,Consolas,monospace;line-height:1.2;
@@ -146,7 +153,7 @@
   .tex{background:#232323;border:2px solid #111;padding:5px;min-width:0;cursor:pointer}
   .tex:hover{border-color:var(--accent)}
   .tex-thumb{height:86px;display:grid;place-items:center;background-color:#1b1b1b;background-image:linear-gradient(45deg,#2a2a2a 25%,transparent 25%,transparent 75%,#2a2a2a 75%),linear-gradient(45deg,#2a2a2a 25%,transparent 25%,transparent 75%,#2a2a2a 75%);background-size:12px 12px;background-position:0 0,6px 6px;overflow:hidden}
-  .tex-thumb img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;display:block}
+  .tex-thumb img,.tex-thumb canvas{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;display:block}
   .tex-name{font-size:9px;color:#ccc;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tex-meta{font-size:8px;color:#7f7f7f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .ct-preview{width:100%;display:block;image-rendering:pixelated;border:1px solid #111;background:#191919}
@@ -311,6 +318,63 @@
    轻量 Canvas 2D 等距渲染，只读 .bbmodel 的 cuboid / group / 纹理。
    不是完整 Blockbench：不支持 mesh、UV 旋转、动画时间轴。
    ============================================================ */
+function textureAnimation(image, animation){
+  const width = image.naturalWidth, height = image.naturalHeight;
+  const w = animation.width ?? (animation.height == null ? Math.min(width, height) : width);
+  const h = animation.height ?? (animation.width == null ? Math.min(width, height) : height);
+  if(!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || width % w || height % h) return null;
+  const columns = width / w, count = columns * (height / h);
+  const validTicks = t => Number.isSafeInteger(t) && t > 0;
+  const ticks = validTicks(animation.frametime) ? animation.frametime : 1;
+  const frames = [];
+  let total = 0;
+  function append(index, time){
+    if(!Number.isInteger(index) || index < 0 || index >= count) return;
+    total += 50 * (validTicks(time) ? time : ticks);
+    frames.push({ index, end:total });
+  }
+  for(const frame of Array.isArray(animation.frames) ? animation.frames : []){
+    if(typeof frame === 'number') append(frame);
+    else if(frame) append(frame.index, frame.time);
+  }
+  if(!frames.length) for(let index = 0; index < count; index++) append(index);
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  function paint(index){ ctx.drawImage(image, (index % columns) * w, Math.floor(index / columns) * h, w,h,0,0,w,h); }
+  let previous = -1, previousMix = 0;
+  return {
+    canvas, animated:frames.length > 1,
+    sample(now){
+      const time = now % total;
+      let lo = 0, hi = frames.length - 1;
+      while(lo < hi){
+        const mid = (lo + hi) >> 1;
+        if(frames[mid].end <= time) lo = mid + 1;
+        else hi = mid;
+      }
+      const { index,end } = frames[lo];
+      const next = frames[(lo + 1) % frames.length].index;
+      const start = lo ? frames[lo - 1].end : 0;
+      const mix = animation.interpolate === true && next !== index ? (time - start) / (end - start) : 0;
+      if(index !== previous || mix !== previousMix || mix){
+        ctx.clearRect(0,0,w,h);
+        ctx.globalAlpha = 1 - mix;
+        paint(index);
+        if(mix){
+          ctx.globalAlpha = mix;
+          ctx.globalCompositeOperation = 'lighter';
+          paint(next);
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = 1;
+        }
+        previous = index; previousMix = mix;
+      }
+      return frames.length > 1 ? Math.min(end - time, animation.interpolate === true ? 50 : Infinity) : Infinity;
+    }
+  };
+}
 const PWModelView = (() => {
   const FACE_ORDER = ['north','south','east','west','up','down'];
   const BOX_FACES = {
@@ -424,7 +488,8 @@ const PWModelView = (() => {
       const key = face.texture.startsWith('#') ? face.texture.slice(1) : face.texture;
       tex = list.find(t => String(t.id) === key || t.name === key || t.uuid === key) || null;
     }
-    return tex ? loadTexture(tex.source) : null;
+    const rec = tex && loadTexture(tex.source);
+    return rec ? { rec, meta:tex.animation, playback:null } : null;
   }
 
   function render(canvas, set, opts){
@@ -536,8 +601,13 @@ const PWModelView = (() => {
       }
     }
 
+    let animationTimer;
     function draw(){
       if(dead) return;
+      clearTimeout(animationTimer);
+      const now = opts.animate ? performance.now() : 0;
+      const renderedTextures = new Map();
+      let nextFrame = Infinity;
       const cy = Math.cos(yaw*Math.PI/180), sy = Math.sin(yaw*Math.PI/180);
       const cp = Math.cos(pitch*Math.PI/180), sp = Math.sin(pitch*Math.PI/180);
       const scale = baseScale * zoom;
@@ -567,17 +637,29 @@ const PWModelView = (() => {
       });
       drawable.sort((a,b) => a.z - b.z);
       drawable.forEach(f => {
-        const img = f.tex && f.tex.ready ? f.tex.img : null;
+        const texture = f.tex;
+        let img = texture?.rec.ready ? texture.rec.img : null;
+        if(img && texture.meta){
+          if(!renderedTextures.has(texture.rec)){
+            texture.playback ??= textureAnimation(img, texture.meta) || false;
+            if(texture.playback) nextFrame = Math.min(nextFrame, texture.playback.sample(now));
+            renderedTextures.set(texture.rec, texture.playback?.canvas || img);
+          }
+          img = renderedTextures.get(texture.rec);
+        }
         let textured = false;
         if(img) textured = drawQuad(f.poly, img, f.uv, f.uvW, f.uvH, f.rot);
         if(!textured){
           ctx.save(); pathPoly(f.poly); ctx.fillStyle = ROLE_COLOR[f.role] || ROLE_COLOR.static; ctx.fill(); ctx.restore();
         }
         shade(f.poly, f.bright, !textured);
-        if(f.tex && !f.tex.ready && !f.tex.failed){
-          if(!f.tex.hooks.includes(schedule)) f.tex.hooks.push(schedule);
+        if(texture && !texture.rec.ready && !texture.rec.failed){
+          if(!texture.rec.hooks.includes(schedule)) texture.rec.hooks.push(schedule);
         }
       });
+      if(opts.animate && Number.isFinite(nextFrame) && canvas.isConnected){
+        animationTimer = setTimeout(draw, Math.max(1, nextFrame));
+      }
     }
     let pending = false;
     function schedule(){
@@ -596,7 +678,7 @@ const PWModelView = (() => {
         if(v.angle != null) angle = v.angle;
         draw();
       },
-      destroy(){ dead = true; }
+      destroy(){ dead = true; clearTimeout(animationTimer); }
     };
   }
 
@@ -645,6 +727,17 @@ const PWModelView = (() => {
   let thumbCache = new Map();
   let thumbGen = 0;
   let thumbWorking = false;
+  const thumbQueue = new Set();
+  const thumbObserver = new IntersectionObserver(entries => {
+    for(const entry of entries){
+      if(!entry.target.isConnected) continue;
+      const f = findFamily(entry.target.dataset.thumb);
+      if(!f) continue;
+      if(entry.isIntersecting && !thumbCache.has(f.id)) thumbQueue.add(f);
+      if(!entry.isIntersecting) thumbQueue.delete(f);
+    }
+    scheduleThumbs();
+  }, { root:$('#familyList'), rootMargin:'64px 0px' });
   let previewKey = '';
   let currentBranchId = '';
   let previewAngle = 0;
@@ -654,7 +747,7 @@ const PWModelView = (() => {
   /* 放置板：CT 类方块动辄十几个分支（中间/边/角 × 有窗/无窗），单看一个根本不知道
      它在整体里是哪个位置。这里给一张网格，每格只标记「有没有方块」，
      分支由 blockstate 规则 + 4 邻居自动算出来；也可以手动指定分支覆盖。 */
-  const placeBoard = { active: false, w: 3, h: 3, cells: null, auto: true };
+  const placeBoard = { active:false, w:3, h:3, layers:1, layer:0, cells:null, auto:true, windows:true };
   let previewCtx = null;   // { f, branch } 供改拼接尺寸后重绘
   let previewToken = 0;
   let previewCam = { yaw:-35, pitch:26, zoom:1 };
@@ -663,7 +756,7 @@ const PWModelView = (() => {
   let previewResizeObs = null;
   let missingTexCache = null;
   let modalTex = null;
-  let localPackTried = false;
+  let packLoading = false;
   const DYNAMIC_WORDS = /gear|cog|wheel|axis|shaft|rotor|fan|blade|saw|drill|piston|extension|crank|spring|clutch|roller|pulley|spinner|belt|chain|moving/i;
   const STATIC_WORDS = /case|housing|casing|frame|base|side|top|bottom|core|inner|outer|bracket|window|wall|pole|edge|mount|plate/i;
   function isDynamicElementName(name){
@@ -691,16 +784,14 @@ const PWModelView = (() => {
   }
   window.addEventListener('message', e => {
     const d = e.data;
-    if(!d || d.__pwPluginHost !== 1) return;
+    if(e.source !== window.parent || !d || d.__pwPluginHost !== 1) return;
     if(d.type === 'host-ready'){
+      if(hostReady) return;
       hostReady = true;
       resolveReady();
       setHostState('已连接 · ' + (d.plugin ? d.plugin.name : '宿主'));
-      if(d.payload && d.payload.cardId){
-        setTimeout(() => loadCard(d.payload.cardId), 0);
-      }else{
-        setTimeout(autoLoadLocalPack, 120);
-      }
+      if(d.payload && d.payload.cardId) loadCard(d.payload.cardId);
+      else loadPack();
       return;
     }
     if(d.type === 'create-texture-updated' && d.data){
@@ -722,39 +813,41 @@ const PWModelView = (() => {
   window.parent.postMessage({ __pwPluginHost:1, pluginId:PLUGIN_ID, type:'ready' }, '*');
 
   /* ---------------- 文件 / ZIP ---------------- */
-  async function readFile(file){
-    if(!file) return;
-    const buf = await file.arrayBuffer();
-    await readBuffer(buf, file.name, file.size);
-  }
-  async function autoLoadLocalPack(){
-    if(localPackTried || archive) return;
-    localPackTried = true;
-    try{
-      setProgress('检查本地机械动力内容包…');
-      const res = await call('net.fetch', { url:'local/create-pack.zip', maxBytes:80 * 1024 * 1024 });
-      if(!res || !res.buffer || !res.buffer.byteLength) return;
+  async function loadPack(file){
+    if(packLoading) return;
+    packLoading = true;
+    const fileInput = $('#file');
+    fileInput.disabled = true;
+    const name = file ? file.name : '本地机械动力内容包';
+    const reportStage = msg => {
+      setProgress(msg);
       if(archive) return;
-      setProgress('发现本地内容包，正在读取…');
-      await readBuffer(res.buffer, '本地机械动力内容包', res.size);
-    }catch(_){
-      setProgress('没有本地内容包；也可以手动选择 Create jar / 资源包');
-    }
-  }
-  async function readBuffer(buf, name, size){
-    storedMode = false;
-    setProgress('读取 ZIP…');
-    $('#fileName').textContent = name + (size ? ' · ' + (size / 1024 / 1024).toFixed(1) + ' MB' : '');
+      setArchiveState(msg);
+      $('#familyList').innerHTML = '<div class="hint" style="padding:10px">正在载入机械动力元件…</div>';
+      $('#detail').innerHTML = '<div class="empty"><b>正在载入机械动力</b><span>' + escapeHtml(msg) + '</span></div>';
+    };
     try{
-      const res = await call('zip.read', { buffer:buf, name:name }, [buf]);
-      archive = { id:res.archiveId, entries:res.entries, name };
-      setArchiveState(name);
-      setProgress('扫描 blockstate / model…');
-      await scanArchive();
+      reportStage(file ? '读取资源包…' : '检查本地机械动力内容包…');
+      const { buffer, size } = file
+        ? { buffer:await file.arrayBuffer(), size:file.size }
+        : await call('net.fetch', { url:'local/create-pack.zip', maxBytes:80 * 1024 * 1024 });
+      reportStage('读取 ZIP 目录…');
+      const res = await call('zip.read', { buffer }, [buffer]);
+      reportStage('解析方块状态和模型…');
+      await scanArchive({ id:res.archiveId, entries:res.entries, name });
+      $('#fileName').textContent = name + ' · ' + (size / 1024 / 1024).toFixed(1) + ' MB';
     }catch(err){
-      console.error(err);
-      setProgress('失败：' + err.message);
-      toast('读取失败：' + err.message);
+      const missing = !file && err.message === 'HTTP 404';
+      setProgress(missing ? '没有本地内容包，请选择 Create jar / 资源包' : '读取失败：' + err.message);
+      if(!missing) toast('读取失败：' + err.message);
+      if(!archive){
+        setArchiveState('未载入资源包');
+        $('#familyList').innerHTML = '<div class="hint" style="padding:10px">请选择 Create 资源包。</div>';
+        renderDetailEmpty();
+      }
+    }finally{
+      packLoading = false;
+      fileInput.disabled = false;
     }
   }
   const TECH_IGNORE = new Set(['crushing_wheel_controller','water_wheel_structure','fake_track']);
@@ -792,71 +885,104 @@ const PWModelView = (() => {
       if(sh) sh.textContent = '没有需要归档的静态常规方块纹理。';
       return;
     }
+    const pack = archive;
+    const blockCount = staticBlocks.length;
+    const batch = staticTexItems.slice(0, 500);
     const btn = $('#syncStaticBtn');
     const sh = $('#staticHint');
     if(btn) btn.disabled = true;
-    if(sh) sh.textContent = `正在同步 ${staticTexItems.length} 张常规纹理到素材库…`;
+    if(sh) sh.textContent = `正在同步 ${batch.length} 张常规纹理到素材库…`;
     try{
-      const batch = staticTexItems.slice(0, 600);
-      const urls = await call('zip.dataURLs', { archiveId:archive.id, names:batch.map(x => x.path) });
+      const urls = await call('zip.dataURLs', { archiveId:pack.id, names:batch.map(x => x.path) });
+      if(archive !== pack) return;
       const items = batch.filter(x => urls[x.path]).map(x => ({
         path:x.path, name:x.name, data:urls[x.path],
-        namespace:'create', category:'block', source:archive.name
+        namespace:'create', category:'block', source:pack.name
       }));
       if(!items.length){
         if(sh) sh.textContent = '未读取到可写入的静态纹理。';
         return;
       }
       const res = await call('assets.syncTextures', { items });
-      const msg = `已归属 ${staticBlocks.length} 个常规方块 · 新增 ${res.added} 张，已有 ${res.dup} 张`;
-      if(sh) sh.textContent = msg;
+      if(archive !== pack) return;
+      if(sh) sh.textContent = `已归属 ${blockCount} 个常规方块 · 新增 ${res.added} 张，已有 ${res.dup} 张`;
       if(!silent) await call('toast', { message:'素材库同步完成：新增 ' + res.added + ' 张常规方块纹理' });
     }catch(err){
+      if(archive !== pack) return;
       if(sh) sh.textContent = '同步失败：' + err.message;
       if(!silent) toast('同步失败：' + err.message);
     }finally{
-      if(btn) btn.disabled = false;
+      if(btn && archive === pack) btn.disabled = false;
     }
   }
-  async function scanArchive(){
-    thumbGen++;
-    thumbCache.clear();
-    langMap = new Map();
-    const entries = archive.entries;
-    const langEntries = entries.filter(e => /^assets\/create\/lang\/(zh_cn|en_us)\.json$/i.test(e.name));
-    if(langEntries.length){
-      try{
-        const ltexts = await call('zip.textBatch', { archiveId:archive.id, names:langEntries.map(e => e.name) });
-        const enName = langEntries.find(e => e.name.endsWith('en_us.json'));
-        const zhName = langEntries.find(e => e.name.endsWith('zh_cn.json'));
-        if(enName && ltexts[enName.name]){
-          try{ Object.entries(JSON.parse(ltexts[enName.name])).forEach(([k,v]) => langMap.set(k, String(v))); }catch(_){}
-        }
-        if(zhName && ltexts[zhName.name]){
-          try{ Object.entries(JSON.parse(ltexts[zhName.name])).forEach(([k,v]) => langMap.set(k, String(v))); }catch(_){}
-        }
-      }catch(_){}
+  async function scanArchive(pack){
+    const { id:archiveId, entries } = pack;
+    const entryNames = new Set(entries.map(e => e.name));
+    const langNames = ['en_us', 'zh_cn'].map(locale => entries.find(e => e.name.toLowerCase() === 'assets/create/lang/' + locale + '.json')?.name).filter(Boolean);
+    const jsonNames = [...entryNames].filter(name => /^assets\/create\/(blockstates|models\/(block|item|partial))\/.*\.json$/i.test(name));
+    if(!jsonNames.length) throw new Error('没有找到 assets/create 的 blockstate / model');
+    const names = [...langNames, ...jsonNames];
+    const texts = Object.create(null);
+    for(let i = 0; i < names.length; i += 5000){
+      Object.assign(texts, await call('zip.textBatch', { archiveId, names:names.slice(i, i + 5000) }));
     }
-    const jsonEntries = entries.filter(e => /^assets\/create\/(blockstates|models\/(block|item|partial))\/.*\.json$/i.test(e.name));
-    if(!jsonEntries.length) throw new Error('没有找到 assets/create 的 blockstate / model');
-    const names = jsonEntries.map(e => e.name);
-    const texts = await call('zip.textBatch', { archiveId:archive.id, names });
-    modelMap = new Map();
     const blockstates = new Map();
-    for(const [name, text] of Object.entries(texts)){
+    const models = new Map();
+    const itemModels = new Map();
+    for(const name of jsonNames){
+      if(!texts[name]) continue;
       try{
-        const json = JSON.parse(text);
+        const json = JSON.parse(texts[name]);
+        if(!json || typeof json !== 'object') continue;
         if(name.includes('/models/')){
           const key = name.replace(/^assets\/create\/models\//, '').replace(/\.json$/i, '');
-          modelMap.set(key, json);
-        }else if(name.includes('/blockstates/')){
+          models.set(key, json);
+          if(key.startsWith('item/')){
+            const id = key.split('/').pop();
+            if(!itemModels.has(id)) itemModels.set(id, key);
+          }
+        }else{
           const id = name.split('/').pop().replace(/\.json$/i, '');
           blockstates.set(id, json);
         }
       }catch(_){}
     }
+    if(!blockstates.size) throw new Error('没有可读取的 Create 方块状态');
+    archive = pack;
+    storedMode = false;
+    thumbGen++;
+    thumbCache.clear();
+    modelSideCache.clear();
+    ctTables.clear();
+    for(const path of vanillaTexCache.keys()){
+      if(path.startsWith('assets/create/')) vanillaTexCache.delete(path);
+    }
+    langMap = new Map();
+    for(const name of langNames){
+      if(!texts[name]) continue;
+      try{ Object.entries(JSON.parse(texts[name])).forEach(([k,v]) => langMap.set(k, String(v))); }catch(_){}
+    }
+    modelMap = models;
     const textureEntries = entries.filter(e => /^assets\/create\/textures\/(block|item|entity)\/.*\.png$/i.test(e.name));
     createTextureIndex = new Map(textureEntries.map(e => [e.name, e]));
+    const namedTextures = new Map();
+    const animatedPaths = new Set();
+    const animatedTextures = [];
+    for(const { name:path } of textureEntries){
+      const base = path.split('/').pop().replace(/\.png$/i, '');
+      for(let end = base.indexOf('_'); ; end = base.indexOf('_', end + 1)){
+        const stem = end < 0 ? base : base.slice(0, end);
+        if(blockstates.has(stem) && isRelatedTexture(base, stem)){
+          if(!namedTextures.has(stem)) namedTextures.set(stem, []);
+          namedTextures.get(stem).push(path);
+        }
+        if(end < 0) break;
+      }
+      if(entryNames.has(path + '.mcmeta')){
+        animatedPaths.add(path);
+        animatedTextures.push({ path, words:base.split('_').filter(w => w.length > 2) });
+      }
+    }
     const out = [];
     const stBlocks = [];
     const stTexMap = new Map();
@@ -877,9 +1003,7 @@ const PWModelView = (() => {
         });
       }
       const rules = parseStateRules(bs);
-      const itemKey = ['item/' + id, 'item/' + id + '_inventory'].find(k => modelMap.has(k))
-        || [...modelMap.keys()].find(k => k.startsWith('item/') && k.split('/').pop() === id)
-        || '';
+      const itemKey = ['item/' + id, 'item/' + id + '_inventory'].find(k => modelMap.has(k)) || itemModels.get(id) || '';
       const kind = classifyBlockKind(id, modelKeys, itemKey);
       if(kind === 'technical') continue;
       const slotNames = new Set();
@@ -887,23 +1011,10 @@ const PWModelView = (() => {
       modelKeys.forEach(k => resolveModelTextures(k, slotNames, texPaths));
       if(itemKey) resolveModelTextures(itemKey, slotNames, texPaths);
       const blockBase = id.toLowerCase();
-      for(const e of textureEntries){
-        const base = e.name.split('/').pop().replace(/\.png$/i, '');
-        const nested = e.name.includes('/' + blockBase + '/');
-        if(base === blockBase || base.startsWith(blockBase + '_') || nested){
-          if(isRelatedTexture(base, blockBase)) texPaths.add(e.name);
-        }
-      }
-      /* 动画纹理经常不写进方块模型，而是由 BlockEntityRenderer 动态画出来
-         （动力锯的锯片 saw_reversed 就是这样），只按模型引用收集会整个漏掉。
-         这里按「文件名关键词与方块 id 有交集」把这类动画纹理补回来。 */
-      for(const e of textureEntries){
-        if(!/\.png$/i.test(e.name)) continue;
-        if(!entries.some(x => x.name === e.name + '.mcmeta')) continue;
-        if(texPaths.has(e.name)) continue;
-        const base = e.name.split('/').pop().replace(/\.png$/i, '');
-        const words = base.split('_').filter(w => w.length > 2);
-        if(words.some(w => blockBase.indexOf(w) >= 0 || w.indexOf(blockBase) >= 0)) texPaths.add(e.name);
+      for(const path of namedTextures.get(blockBase) || []) texPaths.add(path);
+      // BlockEntityRenderer 使用的动画纹理有时没有写入模型引用。
+      for(const { path, words } of animatedTextures){
+        if(words.some(word => blockBase.includes(word) || word.includes(blockBase))) texPaths.add(path);
       }
       if(!texPaths.size) continue;
       if(kind === 'static'){
@@ -919,7 +1030,7 @@ const PWModelView = (() => {
         const base = path.split('/').pop().replace(/\.png$/i, '');
         const ct = base.endsWith('_connected');
         const scroll = /_scroll$/.test(base) || /scroll\.png$/i.test(base);
-        const anim = entries.some(x => x.name === path + '.mcmeta');
+        const anim = animatedPaths.has(path);
         return {
           path, name:base,
           slot:base === blockBase ? 'main' : base.slice(blockBase.length).replace(/^_/, '') || 'main',
@@ -955,14 +1066,18 @@ const PWModelView = (() => {
     selected.clear();
     current = families[0] || null;
     renderChips();
-    renderList();
     if(current) selectFamily(current);
-    else renderDetailEmpty();
+    else{
+      renderList();
+      renderDetailEmpty();
+    }
     $('#importBtn').disabled = false;
     $('#importBtn2').disabled = false;
     setProgress(`核心元件 ${families.length} 个（已过滤 ${staticBlocks.length} 个常规方块到素材库）`);
-    setArchiveState(`${archive.name} · ${families.length} 元件`);
-    syncStaticTextures(true);
+    setArchiveState(`${pack.name} · ${families.length} 元件`);
+    requestAnimationFrame(() => {
+      if(archive === pack) syncStaticTextures(true);
+    });
   }
   function normModelRef(ref){
     if(typeof ref !== 'string') return '';
@@ -1140,6 +1255,9 @@ const PWModelView = (() => {
     const titleEl = $('#listCardTitle');
     const fcEl = $('#familyCount');
     const box = $('#familyList');
+    thumbObserver.disconnect();
+    thumbQueue.clear();
+    if(packLoading && !archive) return;
     if(storedMode && current){
       box.classList.remove('grid');
       if(titleEl) titleEl.textContent = '可编辑纹理';
@@ -1162,11 +1280,11 @@ const PWModelView = (() => {
         const mark = f.isDynamic ? '<i class="fslot-mark dyn">动</i>' : f.hasCT ? '<i class="fslot-mark">CT</i>' : '';
         return `<div class="fslot${current && current.id === f.id ? ' on' : ''}${selected.has(f.id) ? ' picked' : ''}" data-family="${f.id}">
           <button type="button" class="fslot-pick" data-pick="${f.id}" title="勾选/取消导入">${selected.has(f.id) ? '✓' : ''}</button>
-          ${cached ? `<img class="fslot-img" data-thumb="${f.id}" src="${cached}" alt="">` : `<span class="fslot-ph" data-thumb="${f.id}">…</span>`}
+          ${cached ? `<img class="fslot-img" src="${cached}" alt="">` : thumbCache.has(f.id) ? '<span class="fslot-ph">无图</span>' : `<span class="fslot-ph" data-thumb="${f.id}">…</span>`}
           ${mark}
         </div>`;
       }).join('');
-      scheduleThumbs(list);
+      box.querySelectorAll('[data-thumb]').forEach(el => thumbObserver.observe(el));
       return;
     }
     box.innerHTML = list.map(f => {
@@ -1196,16 +1314,16 @@ const PWModelView = (() => {
     renderDetailLoading(f);
     try{
       await loadFamilyTextures(f);
-      renderDetail(f);
     }catch(err){
-      toast('纹理读取失败：' + err.message);
-      renderDetail(f);
+      if(current === f) toast('纹理读取失败：' + err.message);
     }
+    if(current === f) renderDetail(f);
   }
   async function loadFamilyTextures(f){
+    const pack = archive;
     const todo = f.textures.filter(t => !t.data).slice(0, 60);
     if(!todo.length) return;
-    const urls = await call('zip.dataURLs', { archiveId:archive.id, names:todo.map(t => t.path) });
+    const urls = await call('zip.dataURLs', { archiveId:pack.id, names:todo.map(t => t.path) });
     for(const t of todo){
       t.data = urls[t.path] || null;
       if(!t.data) continue;
@@ -1219,7 +1337,7 @@ const PWModelView = (() => {
     const anims = f.textures.filter(t => t.animated && !t.mcmeta);
     if(anims.length){
       try{
-        const texts = await call('zip.textBatch', { archiveId:archive.id, names:anims.map(t => t.path + '.mcmeta') });
+        const texts = await call('zip.textBatch', { archiveId:pack.id, names:anims.map(t => t.path + '.mcmeta') });
         anims.forEach(t => { try{ t.mcmeta = JSON.parse(texts[t.path + '.mcmeta'] || 'null'); }catch(_){ t.mcmeta = null; } });
       }catch(_){}
     }
@@ -1289,49 +1407,40 @@ const PWModelView = (() => {
     }
     return null;
   }
-  async function scheduleThumbs(list){
-    if(thumbWorking || storedMode || !archive) return;
-    const gen = thumbGen;
-    const todo = (list || []).filter(f => !thumbCache.has(f.id));
-    if(!todo.length) return;
+  async function scheduleThumbs(){
+    if(thumbWorking || !archive || !thumbQueue.size) return;
     thumbWorking = true;
     try{
-      for(let i = 0; i < todo.length; i += 6){
-        if(gen !== thumbGen || viewMode !== 'grid') break;
-        const batch = todo.slice(i, i + 6);
+      while(thumbQueue.size){
+        const gen = thumbGen;
+        const batch = [...thumbQueue].slice(0, 6);
         const prePaths = new Set();
-        batch.forEach(f => {
-          const br = pickThumbBranch(f);
-          if(br) branchTexturePaths(br).forEach(p => prePaths.add(p));
+        for(const f of batch){
+          const branch = pickThumbBranch(f);
+          if(branch) branchTexturePaths(branch).forEach(p => prePaths.add(p));
           else if(f.textures[0]) prePaths.add(f.textures[0].path);
-        });
+        }
         await ensurePreviewTextures(null, prePaths);
         for(const f of batch){
-          if(gen !== thumbGen || viewMode !== 'grid') break;
-          if(thumbCache.has(f.id)) continue;
-          try{
-            const url = await renderThumbForFamily(f, 44);
-            if(url && gen === thumbGen){
-              thumbCache.set(f.id, url);
-              const el = document.querySelector(`#familyList [data-thumb="${f.id}"]`);
-              if(el){
-                const img = document.createElement('img');
-                img.className = 'fslot-img';
-                img.dataset.thumb = f.id;
-                img.alt = '';
-                img.src = url;
-                el.replaceWith(img);
-              }
-            }
-          }catch(_){}
+          if(gen !== thumbGen) break;
+          if(!thumbQueue.delete(f) || thumbCache.has(f.id)) continue;
+          const url = await renderThumbForFamily(f, 44).catch(() => null);
+          if(gen !== thumbGen) break;
+          thumbCache.set(f.id, url);
+          const el = $('#familyList .fslot-ph[data-thumb="' + CSS.escape(f.id) + '"]');
+          if(!el) continue;
+          thumbObserver.unobserve(el);
+          if(!url){ el.textContent = '无图'; continue; }
+          const img = document.createElement('img');
+          img.className = 'fslot-img';
+          img.alt = '';
+          img.src = url;
+          el.replaceWith(img);
         }
         await new Promise(r => setTimeout(r, 8));
       }
     }finally{
       thumbWorking = false;
-      if(gen === thumbGen && viewMode === 'grid' && visibleFamilies().some(f => !thumbCache.has(f.id))){
-        scheduleThumbs(visibleFamilies());
-      }
     }
   }
 
@@ -1432,17 +1541,19 @@ const PWModelView = (() => {
   async function ensurePreviewTextures(f, paths){
     const want = [...paths].filter(Boolean);
     if(!want.length) return;
+    const pack = archive;
     const createWant = [], vanillaWant = [];
     want.forEach(p => {
       if(p.startsWith('assets/minecraft/')){
         if(!vanillaTexCache.has(p)) vanillaWant.push(p);
-      }else if(archive && (!f || !f.textures.some(t => t.path === p && t.data)) && !vanillaTexCache.has(p)){
+      }else if(pack && (!f || !f.textures.some(t => t.path === p && t.data)) && !vanillaTexCache.has(p)){
         createWant.push(p);
       }
     });
-    if(createWant.length && archive){
+    if(createWant.length){
       try{
-        const urls = await call('zip.dataURLs', { archiveId:archive.id, names:createWant });
+        const urls = await call('zip.dataURLs', { archiveId:pack.id, names:createWant });
+        if(pack !== archive) return;
         createWant.forEach(path => {
           const data = urls[path];
           if(!data) return;
@@ -1479,7 +1590,7 @@ const PWModelView = (() => {
     const pathList = [...pathSet];
     const textures = pathList.map((path, i) => {
       const data = getPreviewTexData(f, path);
-      return { name:path.split('/').pop(), id:String(i), uuid:'preview-' + i, source:data || missingTexture() };
+      return { name:path.split('/').pop(), id:String(i), uuid:'preview-' + i, source:data || missingTexture(), animation:f.textures.find(t => t.path === path)?.mcmeta?.animation };
     });
     const missingIndex = textures.length;
     textures.push({ name:'__missing.png', id:String(missingIndex), uuid:'preview-missing', source:missingTexture() });
@@ -1534,14 +1645,14 @@ const PWModelView = (() => {
      2) 把整格平移到棋盘坐标
      3) CT 图集取格：按这个面的左右/上下邻居选 16×16 的子格 uv（保留原来的子矩形）*/
   const CULL_MARGIN = 1.25;
-  function isInteriorFace(dir, from, to, nb){
+  function isInteriorFace(dir, from, to, nb, margin = CULL_MARGIN){
     if(!nb) return false;
-    if(dir === 'north') return nb.north && from[2] <= CULL_MARGIN;
-    if(dir === 'south') return nb.south && to[2] >= 16 - CULL_MARGIN;
-    if(dir === 'west')  return nb.west && from[0] <= CULL_MARGIN;
-    if(dir === 'east')  return nb.east && to[0] >= 16 - CULL_MARGIN;
-    if(dir === 'up')    return nb.up && to[1] >= 16 - CULL_MARGIN;
-    if(dir === 'down')  return nb.down && from[1] <= CULL_MARGIN;
+    if(dir === 'north') return nb.north && from[2] <= margin;
+    if(dir === 'south') return nb.south && to[2] >= 16 - margin;
+    if(dir === 'west')  return nb.west && from[0] <= margin;
+    if(dir === 'east')  return nb.east && to[0] >= 16 - margin;
+    if(dir === 'up')    return nb.up && to[1] >= 16 - margin;
+    if(dir === 'down')  return nb.down && from[1] <= margin;
     return false;
   }
   /* blockstate 的 variants/multipart 可以带 y 旋转（90° 的整数倍），
@@ -1552,7 +1663,9 @@ const PWModelView = (() => {
     const i = HORIZ_ROT.indexOf(dir);
     return i < 0 ? dir : HORIZ_ROT[(i + k) % 4];
   }
-  function buildPlaceCellPart(f, branch, nb, dx, dz, ry){
+  function buildPlaceCellPart(f, branch, nb, dx, dy, dz, ry){
+    const tank = isTankFamily(f);
+    const shiftOrigin = ([x,y,z]) => [x + dx, y + dy, z + dz];
     const k = ((Math.round((ry || 0) / 90) % 4) + 4) % 4;
     const els = branch.elements || [];
     const size = branch.textureSize || [16, 16];
@@ -1566,7 +1679,7 @@ const PWModelView = (() => {
         ? (getPreviewTexData(f, atlasPath) || missingTexture())
         : (getPreviewTexData(f, path) || missingTexture());
       const idx = texList.length;
-      texList.push({ name:(atlasPath || path).split('/').pop(), id:String(idx), uuid:'place-' + idx, source:data });
+      texList.push({ name:(atlasPath || path).split('/').pop(), id:String(idx), uuid:'place-' + idx, source:data, animation:atlasPath ? null : f.textures.find(t => t.path === path)?.mcmeta?.animation });
       texIndex.set(key, idx);
       return idx;
     };
@@ -1580,10 +1693,13 @@ const PWModelView = (() => {
       const faces = [];
       Object.entries(el.faces || {}).forEach(([dir, face]) => {
         const wdir = rotFaceDir(dir, k);
-        if(isInteriorFace(wdir, from, to, nb)) return;
+        if(tank){
+          if(HORIZ_DIRS.includes(face.cullface) && nb[rotFaceDir(face.cullface, k)]) return;
+          if(HORIZ_DIRS.includes(dir) && isInteriorFace(dir, from, to, { [dir]:nb[wdir] }, 0.01)) return;
+        }else if(isInteriorFace(wdir, from, to, nb)) return;
         const ref = resolveTexValue(face.texture, branch.textures);
         const path = previewTexturePath(ref);
-        const atlasPath = path ? ctAtlasPath(path) : '';
+        const atlasPath = tank ? tankAtlasPath(f, path, wdir) : ctAtlasPath(path);
         const uv = Array.isArray(face.uv) ? face.uv : null;
         /* 归一化到「这张贴图内部」的 0..1，再按图集格子平移：
            Create 的模型会有 uv=[12,4,16,12] 这种只取一部分的写法，
@@ -1594,9 +1710,9 @@ const PWModelView = (() => {
         let useAtlas = '';
         if(atlasPath){
           const tbl = ctTables.get(atlasPath);
-          const tile = tbl ? ctTileFor(tbl, nb, wdir) : null;
-          if(tile){
-            const g = tbl.grid;
+          const tile = tank ? tankTileFor(nb, wdir) : tbl && ctTileFor(tbl, nb, wdir);
+          if(tile && getPreviewTexData(f, atlasPath)){
+            const g = tank ? 4 : tbl.grid;
             uvNorm = [(tile.col + u0) / g, (tile.row + v0) / g, (tile.col + u1) / g, (tile.row + v1) / g];
             useAtlas = atlasPath;
             maxGrid = Math.max(maxGrid, g);
@@ -1620,9 +1736,9 @@ const PWModelView = (() => {
       });
       const out = {
         name:el.name || 'cube',
-        from:[from[0] + dx, from[1], from[2] + dz],
-        to:[to[0] + dx, to[1], to[2] + dz],
-        origin:Array.isArray(el.origin) ? el.origin.slice() : [8, 8, 8],
+        from:shiftOrigin(from),
+        to:shiftOrigin(to),
+        origin:shiftOrigin(Array.isArray(el.origin) ? el.origin : [8, 8, 8]),
         inflate:+el.inflate || 0,
         faces:faceObj
       };
@@ -1632,7 +1748,7 @@ const PWModelView = (() => {
         const axis = String(el.rotation.axis || 'y').toLowerCase();
         out.rotation = [axis === 'x' ? a : 0, axis === 'y' ? a : 0, axis === 'z' ? a : 0];
         out.rescale = !!el.rotation.rescale;
-        if(Array.isArray(el.rotation.origin)) out.origin = el.rotation.origin.slice();
+        if(Array.isArray(el.rotation.origin)) out.origin = shiftOrigin(el.rotation.origin);
       }
       return out;
     });
@@ -1647,7 +1763,7 @@ const PWModelView = (() => {
         name:(f.id || 'block') + '_place_' + (branch.label || 'b') + (anyCt ? '_ct' : ''),
         resolution:{ width:R, height:R },
         elements,
-        outliner:[{ name:(f.id || 'block') + ' · place', origin:[8 + dx, 8, 8 + dz],
+        outliner:[{ name:(f.id || 'block') + ' · place', origin:shiftOrigin([8,8,8]),
           rotation:[0, k * 90, 0], children:elements.map((_, i) => i) }],
         textures:texList
       }
@@ -1752,7 +1868,7 @@ const PWModelView = (() => {
     const m = mtl[name] || {};
     const path = objMaterialPath(f, branch, mtl, name);
     const data = path ? getPreviewTexData(f, path) : null;
-    return { path, data, kd:m.kd || null };
+    return { path, data, kd:m.kd || null, animation:f.textures.find(t => t.path === path)?.mcmeta?.animation };
   }
   function colorFromKd(kd){
     if(!kd || kd.length < 3) return '#8b8b8b';
@@ -1794,7 +1910,7 @@ const PWModelView = (() => {
     if(Math.abs(nx) > 0.5) return 0.68;
     return 0.82;
   }
-  async function paintObjOnCanvas(cv, f, branch, data, W, H, DPR, cam, angleDeg){
+  async function paintObjOnCanvas(cv, f, branch, data, W, H, DPR, cam, angleDeg, live = false){
     const obj = data.obj;
     if(!obj.verts.length || !obj.tris.length) return false;
     let min = [Infinity,Infinity,Infinity], max = [-Infinity,-Infinity,-Infinity];
@@ -1813,10 +1929,13 @@ const PWModelView = (() => {
       if(info.data){ try{ info.img = await imageOf(info.data); }catch(_){} }
       mats[name] = info;
     }));
+    if(!cv.isConnected && live) return false;
+    for(const info of Object.values(mats)) if(info.img && info.animation){
+      info.playback = textureAnimation(info.img, info.animation);
+    }
     cv.width = Math.round(W*DPR); cv.height = Math.round(H*DPR);
     const ctx = cv.getContext('2d');
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    ctx.clearRect(0, 0, W, H);
     const yaw = cam.yaw * Math.PI/180, pitch = cam.pitch * Math.PI/180;
     const cyaw = Math.cos(yaw), syaw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
     function viewPoint(p){
@@ -1847,30 +1966,41 @@ const PWModelView = (() => {
       drawable.push({ pp, uv, z, info:mats[t.mat] || null, bright:objBright(A,B,C) });
     });
     drawable.sort((a,b) => a.z - b.z);
-    drawable.forEach(t => {
-      const info = t.info || {};
-      let textured = false;
-      if(info.img && t.uv) textured = drawObjTri(ctx, t.pp, info.img, t.uv, branch.objFlipV);
-      if(!textured){
-        ctx.beginPath();
-        ctx.moveTo(t.pp[0][0], t.pp[0][1]);
-        ctx.lineTo(t.pp[1][0], t.pp[1][1]);
-        ctx.lineTo(t.pp[2][0], t.pp[2][1]);
-        ctx.closePath();
-        ctx.fillStyle = colorFromKd(info.kd);
-        ctx.fill();
+    let timer;
+    function draw(){
+      ctx.clearRect(0, 0, W, H);
+      const now = live ? performance.now() : 0;
+      let delay = Infinity;
+      for(const info of Object.values(mats)) if(info.playback){
+        delay = Math.min(delay, info.playback.sample(now));
       }
-      if(t.bright < 0.999){
-        ctx.beginPath();
-        ctx.moveTo(t.pp[0][0], t.pp[0][1]);
-        ctx.lineTo(t.pp[1][0], t.pp[1][1]);
-        ctx.lineTo(t.pp[2][0], t.pp[2][1]);
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(0,0,0,' + ((1-t.bright)*0.45).toFixed(3) + ')';
-        ctx.fill();
+      for(const t of drawable){
+        const info = t.info || {};
+        const image = info.playback?.canvas || info.img;
+        const textured = image && t.uv && drawObjTri(ctx, t.pp, image, t.uv, branch.objFlipV);
+        if(!textured){
+          ctx.beginPath();
+          ctx.moveTo(t.pp[0][0], t.pp[0][1]);
+          ctx.lineTo(t.pp[1][0], t.pp[1][1]);
+          ctx.lineTo(t.pp[2][0], t.pp[2][1]);
+          ctx.closePath();
+          ctx.fillStyle = colorFromKd(info.kd);
+          ctx.fill();
+        }
+        if(t.bright < 0.999){
+          ctx.beginPath();
+          ctx.moveTo(t.pp[0][0], t.pp[0][1]);
+          ctx.lineTo(t.pp[1][0], t.pp[1][1]);
+          ctx.lineTo(t.pp[2][0], t.pp[2][1]);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(0,0,0,' + ((1-t.bright)*0.45).toFixed(3) + ')';
+          ctx.fill();
+        }
       }
-    });
-    return true;
+      if(live && cv.isConnected && Number.isFinite(delay)) timer = setTimeout(draw, Math.max(1, delay));
+    }
+    draw();
+    return { destroy(){ clearTimeout(timer); } };
   }
   async function renderObjBranch(f, branch){
     if(previewView3d){ try{ previewView3d.destroy(); }catch(_){} previewView3d = null; }
@@ -1889,8 +2019,10 @@ const PWModelView = (() => {
       if(token !== previewToken) return;
       const W = Math.max(1, cv.clientWidth || 320), H = Math.max(1, cv.clientHeight || 244);
       const DPR = Math.min(2, window.devicePixelRatio || 1);
-      const ok = await paintObjOnCanvas(cv, f, branch, data, W, H, DPR, previewCam, previewAngle);
-      if(!ok){
+      const view = await paintObjOnCanvas(cv, f, branch, data, W, H, DPR, previewCam, previewAngle, true);
+      if(token !== previewToken){ view?.destroy(); return; }
+      previewView3d = view;
+      if(!view){
         cv.parentElement.innerHTML = '<div class="preview-empty">OBJ 里没有可渲染的面。</div>';
       }
     }catch(err){
@@ -1981,49 +2113,43 @@ const PWModelView = (() => {
     if(!parts.length) return;
     previewCtx = { f, branch };
 
-    /* ---- 放置板：每格只标「有没有方块」，分支由 blockstate 规则 + 邻居自动算 ---- */
-    if(placeBoard.active && (f.branches || []).length){
-      const plan = boardPlan();
-      if(!plan) return;
-      const BW = plan.BW, BH = plan.BH, cells = plan.cells;
-      const needPaths = new Set();
-      let placed = 0;
-      cells.forEach(c => {
-        if(!c) return;
-        placed++;
-        c.parts.forEach(x => { if(x.b) branchTexturePaths(x.b).forEach(p => needPaths.add(p)); });
-      });
-      if(needPaths.size) await ensurePreviewTextures(f, [...needPaths]);
-      await ensureCtTables(f, needPaths);
-      if(token !== previewToken) return;
-      parts.length = 0;
-      for(let iz = 0; iz < BH; iz++){
-        for(let ix = 0; ix < BW; ix++){
-          const c = cells[iz * BW + ix];
-          if(!c) continue;
-          c.parts.forEach(function(x){
-            const b = x.b;
-            if(!b || !b.elements || !b.elements.length) return;
-            const one = buildPlaceCellPart(f, b, c.nb, ix * 16, iz * 16, x.ry | 0);
-            if(one) parts.push(one);
-          });
-        }
-      }
-      if(!placed){
-        cv.parentElement.innerHTML = '<div class="preview-empty">放置板是空的：点格子放一个方块，程序会按 4 邻居自动选模型。</div>';
+    const tank = isTankFamily(f);
+    if(placeBoard.active || (tank && previewGrid.some(n => n > 1))){
+      const [w,layers,depth] = previewGrid;
+      const cells = placeBoard.active ? boardPlan(f)
+        : placementPlan(f, w, layers, depth, new Array(w * layers * depth).fill(true), true, placeBoard.windows);
+      const placed = cells.filter(Boolean);
+      if(!placed.length){
+        cv.parentElement.innerHTML = '<div class="preview-empty">放置板为空。点格子放置方块。</div>';
         return;
       }
-      renderPlaceGrid();
-      try{
-        previewView3d = PWModelView.render(cv, { parts }, {
-          angle:0,
-          yaw:previewCam.yaw,
-          pitch:previewCam.pitch,
-          zoom:previewCam.zoom * 0.85,
-          width:cv.clientWidth || 320,
-          height:cv.clientHeight || 244
+      const needPaths = new Set();
+      placed.forEach(c => c.parts.forEach(({ b }) => branchTexturePaths(b).forEach(p => needPaths.add(p))));
+      if(tank){
+        [...needPaths].forEach(p => {
+          for(const dir of ['north','up']){
+            const atlas = tankAtlasPath(f, p, dir);
+            if(atlas) needPaths.add(atlas);
+          }
         });
-      }catch(err){ console.error('放置板渲染失败', err); }
+        await ensurePreviewTextures(f, needPaths);
+      }else{
+        await ensurePreviewTextures(f, needPaths);
+        await ensureCtTables(f, needPaths);
+      }
+      if(token !== previewToken) return;
+      parts.length = 0;
+      for(const c of placed){
+        for(const { b,ry } of c.parts){
+          const one = buildPlaceCellPart(f, b, c.nb, c.x * 16, c.y * 16, c.z * 16, ry);
+          if(one) parts.push(one);
+        }
+      }
+      previewView3d = PWModelView.render(cv, { parts }, {
+        animate:true,
+        yaw:previewCam.yaw, pitch:previewCam.pitch, zoom:previewCam.zoom * 0.85,
+        width:cv.clientWidth || 320, height:cv.clientHeight || 244
+      });
       return;
     }
 
@@ -2066,6 +2192,7 @@ const PWModelView = (() => {
     }
     try{
       previewView3d = PWModelView.render(cv, { parts }, {
+        animate:true,
         angle:previewAngle,
         yaw:previewCam.yaw,
         pitch:previewCam.pitch,
@@ -2143,15 +2270,9 @@ const PWModelView = (() => {
     if(!cv) return;
     const paths = [...branchTexturePaths(branch)];
     await ensurePreviewTextures(f, paths);
-    let data = null;
-    for(const p of paths){
-      data = getPreviewTexData(f, p);
-      if(data) break;
-    }
-    if(!data){
-      const fb = f.textures.find(t => t.data);
-      data = fb && fb.data;
-    }
+    const path = paths.find(p => getPreviewTexData(f, p));
+    const texture = path ? f.textures.find(t => t.path === path) : f.textures.find(t => t.data);
+    const data = path ? getPreviewTexData(f, path) : texture?.data;
     if(!data){
       cv.parentElement.innerHTML = '<div class="preview-empty">物品模型没有可用纹理。</div>';
       return;
@@ -2162,16 +2283,21 @@ const PWModelView = (() => {
     cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
     const g = cv.getContext('2d');
     g.setTransform(DPR, 0, 0, DPR, 0, 0);
-    g.clearRect(0, 0, W, H);
-    for(let y=0;y<H;y+=12) for(let x=0;x<W;x+=12){
-      g.fillStyle = ((x/12|0) + (y/12|0)) % 2 ? '#242424' : '#1b1b1b';
-      g.fillRect(x, y, 12, 12);
-    }
-    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const playback = texture?.mcmeta?.animation && textureAnimation(img, texture.mcmeta.animation);
+    const source = playback?.canvas || img;
+    const iw = source.naturalWidth || source.width, ih = source.naturalHeight || source.height;
     const sc = Math.min((W-24)/iw, (H-24)/ih);
     const dw = Math.max(1, Math.round(iw*sc)), dh = Math.max(1, Math.round(ih*sc));
     g.imageSmoothingEnabled = false;
-    g.drawImage(img, (W-dw)/2, (H-dh)/2, dw, dh);
+    let timer;
+    function draw(){
+      g.clearRect(0, 0, W, H);
+      const delay = playback?.sample(performance.now());
+      g.drawImage(source, (W-dw)/2, (H-dh)/2, dw, dh);
+      if(cv.isConnected && Number.isFinite(delay)) timer = setTimeout(draw, Math.max(1, delay));
+    }
+    draw();
+    previewView3d = { destroy(){ clearTimeout(timer); } };
   }
 
   function previewBranch(){
@@ -2233,7 +2359,7 @@ const PWModelView = (() => {
   }
   /* 拼接尺寸全为 1 时藏起导出按钮（.btn 自带 display:inline-flex，只能走行内样式） */
   function syncStructureButton(){
-    const on = exportGridActive();
+    const on = !placeBoard.active && exportGridActive();
     document.querySelectorAll('[data-preview-structure]').forEach(btn => {
       btn.style.display = on ? '' : 'none';
     });
@@ -2475,8 +2601,7 @@ const PWModelView = (() => {
     return state;
   }
   /* 属性对象 → 命中的规则 → 分支列表（multipart 可能命中多条，要全部画） */
-  function autoBranchesFor(f, nb){
-    const state = computeCellState(f, nb);
+  function autoBranchesFor(f, nb, state = computeCellState(f, nb)){
     if(!state) return null;
     const rules = f.rules;
     const models = [];
@@ -2500,54 +2625,101 @@ const PWModelView = (() => {
       || list.find(b => b.key && (b.key === key || b.key.endsWith('/' + key) || key.endsWith('/' + b.key)))
       || null;
   }
-  function placeSize(){
-    return [
-      Math.max(1, Math.min(6, placeBoard.w | 0)),
-      Math.max(1, Math.min(6, placeBoard.h | 0))
-    ];
+  const CELL_DIRECTIONS = {
+    north:[0,0,-1], south:[0,0,1], west:[-1,0,0], east:[1,0,0], up:[0,1,0], down:[0,-1,0]
+  };
+  function tankModelKey(id, state){
+    const top = state.top === 'true', bottom = state.bottom === 'true';
+    const tier = bottom ? (top ? 'single' : 'bottom') : (top ? 'top' : 'middle');
+    return (id === 'fluid_tank' ? 'block/fluid_tank/block_' : 'block/creative_') + tier +
+      (state.shape === 'plain' ? '' : '_' + state.shape);
   }
-  function boardNeighbours(BW, BH, ix, iz){
-    const on = (x, z) => (x >= 0 && x < BW && z >= 0 && z < BH) ? (placeBoard.cells[z * BW + x] != null) : false;
-    return {
-      north:on(ix, iz - 1), south:on(ix, iz + 1),
-      west:on(ix - 1, iz), east:on(ix + 1, iz),
-      up:false, down:false,
-      /* 8 邻居也备着，将来给需要斜角的方块用 */
-      ne:on(ix + 1, iz - 1), nw:on(ix - 1, iz - 1), se:on(ix + 1, iz + 1), sw:on(ix - 1, iz + 1)
-    };
-  }
-  /* 放置板 → 每格该画哪些分支 */
-  function boardPlan(){
-    const f = current;
-    if(!f) return null;
-    const [BW, BH] = placeSize();
-    if(!Array.isArray(placeBoard.cells) || placeBoard.cells.length !== BW * BH){
-      placeBoard.cells = new Array(BW * BH).fill(null);
+  function savedTankRules(id, states, branches){
+    if(id !== 'fluid_tank' && id !== 'creative_fluid_tank') return null;
+    const keys = new Set(branches.map(b => b.key));
+    const variants = {};
+    for(const variant of states || []){
+      const state = parseVariantKey(variant);
+      if(!state.top || !state.bottom || !state.shape) continue;
+      const model = tankModelKey(id, state);
+      if(keys.has(model)) variants[variant] = { model };
     }
-    const list = f.branches || [];
-    const cur = list.find(b => b.id === currentBranchId) || list[0] || null;
-    const autoOk = autoConnectSupported(f);
-    const cells = new Array(BW * BH).fill(null);
-    for(let iz = 0; iz < BH; iz++){
-      for(let ix = 0; ix < BW; ix++){
-        const i = iz * BW + ix;
-        if(placeBoard.cells[i] == null) continue;
-        const nb = boardNeighbours(BW, BH, ix, iz);
-        let parts = null, source = '';
-        if(typeof placeBoard.cells[i] === 'string'){
-          const b = list.find(x => x.id === placeBoard.cells[i]);
-          if(b){ parts = [{ b, rx:0, ry:0 }]; source = 'manual'; }
+    return parseStateRules({ variants });
+  }
+  function isTankFamily(f){
+    return (f.id === 'fluid_tank' || f.id === 'creative_fluid_tank') && !!f.rules;
+  }
+  function tankGroups(w, layers, depth, occupied){
+    const groups = new Array(occupied.length).fill(null);
+    const index = (x,y,z) => (y * depth + z) * w + x;
+    function measure(x, y, z, size){
+      let height = 0;
+      layer: for(let iy = y; iy < layers && iy < y + 32; iy++){
+        for(let iz = z; iz < z + size; iz++) for(let ix = x; ix < x + size; ix++){
+          const i = index(ix, iy, iz);
+          if(occupied[i] == null || groups[i]) break layer;
         }
-        if(!parts && placeBoard.auto && autoOk){
-          const auto = autoBranchesFor(f, nb);
-          if(auto){ parts = auto; source = 'auto'; }
-        }
-        if(!parts && cur){ parts = [{ b:cur, rx:0, ry:0 }]; source = placeBoard.auto ? 'fallback' : 'current'; }
-        if(!parts && list[0]){ parts = [{ b:list[0], rx:0, ry:0 }]; source = 'fallback'; }
-        if(parts) cells[i] = { nb, parts, source };
+        height++;
+      }
+      return height;
+    }
+    // The board has no world controller history. Resolve overlapping candidates by volume, then board order.
+    const candidates = [];
+    for(let y = 0; y < layers; y++) for(let z = 0; z < depth; z++) for(let x = 0; x < w; x++){
+      if(occupied[index(x,y,z)] == null) continue;
+      for(let size = Math.min(3, w - x, depth - z); size > 0; size--){
+        const height = measure(x,y,z,size);
+        for(let h = 1; h <= height; h++) candidates.push({ x,y,z,size,height:h,volume:size * size * h });
       }
     }
-    return { f, BW, BH, cells, cur };
+    candidates.sort((a,b) => b.volume - a.volume || b.size - a.size || a.y - b.y || a.z - b.z || a.x - b.x);
+    for(const group of candidates){
+      const { x,y,z,size,height } = group;
+      if(measure(x,y,z,size) < height) continue;
+      for(let iy = y; iy < y + height; iy++) for(let iz = z; iz < z + size; iz++) for(let ix = x; ix < x + size; ix++){
+        groups[index(ix,iy,iz)] = group;
+      }
+    }
+    return groups;
+  }
+  function tankState(group, x, y, z, windows){
+    const dx = x - group.x, dz = z - group.z;
+    let shape = 'plain';
+    if(windows){
+      if(group.size === 1 || (group.size === 3 && Math.abs(dx - dz) === 1)) shape = 'window';
+      if(group.size === 2) shape = 'window_' + (dz ? 's' : 'n') + (dx ? 'e' : 'w');
+    }
+    return { shape, bottom:String(y === group.y), top:String(y === group.y + group.height - 1) };
+  }
+  function placementPlan(f, w, layers, depth, occupied, auto, windows){
+    const list = f.branches || [];
+    const cur = list.find(b => b.id === currentBranchId && b.kind === 'block') || list.find(b => b.kind === 'block');
+    const tank = isTankFamily(f);
+    const groups = tank && auto ? tankGroups(w, layers, depth, occupied) : null;
+    const autoOk = auto && autoConnectSupported(f);
+    return occupied.map((value, i) => {
+      if(value == null) return null;
+      const x = i % w, y = Math.floor(i / (w * depth)), z = Math.floor(i / w) % depth;
+      const group = groups && groups[i];
+      const nb = Object.fromEntries(Object.entries(CELL_DIRECTIONS).map(([dir,[dx,dy,dz]]) => {
+        const nx = x + dx, ny = y + dy, nz = z + dz;
+        const next = (ny * depth + nz) * w + nx;
+        const inside = nx >= 0 && nx < w && ny >= 0 && ny < layers && nz >= 0 && nz < depth;
+        return [dir, auto && inside && (groups ? group === groups[next] : occupied[next] != null)];
+      }));
+      const pinned = typeof value === 'string' && list.find(b => b.id === value && b.kind === 'block');
+      if(pinned) return { x,y,z,nb,parts:[{ b:pinned, rx:0, ry:0 }], source:'manual' };
+      const state = group ? tankState(group, x, y, z, windows) : undefined;
+      const parts = autoOk && autoBranchesFor(f, nb, state);
+      if(parts) return { x,y,z,nb,parts,source:'auto' };
+      return cur ? { x,y,z,nb,parts:[{ b:cur, rx:0, ry:0 }], source:auto ? 'fallback' : 'current' } : null;
+    });
+  }
+  function boardPlan(f = current){
+    if(!f) return null;
+    const { w, h, layers, auto, windows } = placeBoard;
+    placeBoard.cells ||= new Array(w * h * layers).fill(null);
+    return placementPlan(f, w, layers, h, placeBoard.cells, auto, windows);
   }
   /* 这条 blockstate 规则能不能真的算出来（用于提示） */
   function autoConnectSupported(f){
@@ -2564,8 +2736,14 @@ const PWModelView = (() => {
     if(!box) return;
     const plan = boardPlan();
     if(!plan){ box.innerHTML = ''; return; }
-    box.style.gridTemplateColumns = 'repeat(' + plan.BW + ', 1fr)';
-    box.innerHTML = plan.cells.map(function(c, i){
+    const { w,h,layers,layer } = placeBoard;
+    const level = $('#pvPlaceLayer');
+    level.innerHTML = Array.from({ length:layers }, (_, i) => `<option value="${i}"${i === layer ? ' selected' : ''}>第 ${i + 1} 层</option>`).join('');
+    level.disabled = layers === 1;
+    const offset = layer * w * h;
+    box.style.gridTemplateColumns = 'repeat(' + w + ', minmax(0, 1fr))';
+    box.innerHTML = plan.slice(offset, offset + w * h).map(function(c, i){
+      i += offset;
       if(!c) return '<button type="button" class="place-cell" data-cell="' + i + '"><b>空</b><i>' +
         (placeBoard.auto ? '点一下放方块' : '当前分支') + '</i></button>';
       const cls = 'place-cell on' + (c.source === 'manual' ? ' manual' : '');
@@ -2592,6 +2770,23 @@ const PWModelView = (() => {
     up:   { uLow:'west',  uHigh:'east',  vLow:'north', vHigh:'south' },
     down: { uLow:'west',  uHigh:'east',  vLow:'south', vHigh:'north' }
   };
+  function tankAtlasPath(f, path, dir){
+    const cap = dir === 'up' || dir === 'down';
+    const expected = f.id === 'creative_fluid_tank'
+      ? (cap ? ['creative_casing'] : ['creative_fluid_tank'])
+      : (cap ? ['fluid_tank_top','fluid_tank_inner'] : ['fluid_tank']);
+    if(!expected.some(name => path === 'assets/create/textures/block/' + name + '.png')) return '';
+    const atlas = path.replace(/\.png$/, '_connected.png');
+    return createTextureIndex.has(atlas) || f.textures.some(t => t.path === atlas) ? atlas : '';
+  }
+  function tankTileFor(nb, dir){
+    const { uLow,uHigh,vLow,vHigh } = FACE_UV_AXES[dir];
+    const left = nb[uLow], right = nb[uHigh], up = nb[vLow], down = nb[vHigh];
+    return {
+      col:left && right ? 2 : left ? 3 : right ? 1 : 0,
+      row:up && down ? 1 : up ? 2 : down ? 0 : 3
+    };
+  }
   function ctAtlasPath(p){
     if(!p) return '';
     const a = String(p).replace(/\.png$/i, '_connected.png');
@@ -2746,8 +2941,8 @@ const PWModelView = (() => {
   }
 
   function repaintPlacePreview(){
-    if(previewCtx && previewCtx.f){
-      Promise.resolve().then(function(){ return renderFamily3D(previewCtx.f, previewCtx.branch); }).catch(function(){});
+    if(previewCtx && previewCtx.f === current){
+      return renderFamily3D(previewCtx.f, previewCtx.branch).catch(err => console.error('预览渲染失败', err));
     }
   }
 
@@ -2755,11 +2950,12 @@ const PWModelView = (() => {
   document.addEventListener('change', (e) => {
     const id = e.target && e.target.id;
     if(id !== 'pvGx' && id !== 'pvGy' && id !== 'pvGz') return;
-    const pick = (sel) => {
-      const el = document.querySelector(sel);
-      return Math.max(1, Math.min(3, parseInt(el && el.value, 10) || 1));
-    };
-    previewGrid = [pick('#pvGx'), pick('#pvGy'), pick('#pvGz')];
+    previewGrid = ['#pvGx','#pvGy','#pvGz'].map(sel => {
+      const el = $(sel);
+      const value = clampGrid(el.value);
+      el.value = value;
+      return value;
+    });
     syncStructureButton();
     repaintPlacePreview();
   });
@@ -2770,17 +2966,33 @@ const PWModelView = (() => {
     if(id === 'pvPlaceMode'){
       placeBoard.active = !!e.target.checked;
       const panel = $('#pvPlacePanel');
-      if(panel) panel.style.display = placeBoard.active ? '' : 'none';
+      if(panel) panel.hidden = !placeBoard.active;
+      syncStructureButton();
       renderPlaceGrid();
       repaintPlacePreview();
     }else if(id === 'pvPlaceAuto'){
       placeBoard.auto = !!e.target.checked;
       renderPlaceGrid();
       repaintPlacePreview();
-    }else if(id === 'pvPlaceW' || id === 'pvPlaceH'){
-      placeBoard.w = Math.max(1, Math.min(6, parseInt($('#pvPlaceW').value, 10) || 3));
-      placeBoard.h = Math.max(1, Math.min(6, parseInt($('#pvPlaceH').value, 10) || 3));
-      placeBoard.cells = null;
+    }else if(id === 'pvTankWindows'){
+      placeBoard.windows = e.target.checked;
+      renderPlaceGrid();
+      repaintPlacePreview();
+    }else if(id === 'pvPlaceLayer'){
+      placeBoard.layer = Number(e.target.value);
+      renderPlaceGrid();
+    }else if(['pvPlaceW','pvPlaceH','pvPlaceLayers'].includes(id)){
+      const { w,h,layers,cells } = placeBoard;
+      const normalize = (input, max) => Number(input.value = Math.max(1, Math.min(max, parseInt(input.value, 10) || 1)));
+      const nextW = normalize($('#pvPlaceW'), 6), nextH = normalize($('#pvPlaceH'), 6);
+      const nextLayers = normalize($('#pvPlaceLayers'), 32);
+      const resized = new Array(nextW * nextH * nextLayers).fill(null);
+      if(cells) for(let y = 0; y < Math.min(layers,nextLayers); y++){
+        for(let z = 0; z < Math.min(h,nextH); z++) for(let x = 0; x < Math.min(w,nextW); x++){
+          resized[(y * nextH + z) * nextW + x] = cells[(y * h + z) * w + x];
+        }
+      }
+      Object.assign(placeBoard, { w:nextW, h:nextH, layers:nextLayers, layer:Math.min(placeBoard.layer,nextLayers - 1), cells:resized });
       renderPlaceGrid();
       repaintPlacePreview();
     }
@@ -2830,12 +3042,26 @@ const PWModelView = (() => {
         ${f.hasAnim ? '<span class="stat" style="color:#e2b47d"><b>动画</b>帧序列</span>' : ''}
       </div>`;
     const branchTabs = branches.length ? `<div class="branch-tabs">${branches.map(b => `<button class="branch-tab${b.id === currentBranchId ? ' on' : ''}" data-branch="${escapeHtml(b.id)}">${escapeHtml(b.label)}${b.kind === 'obj' ? '<i>OBJ</i>' : b.kind === 'partial' ? '<i>partial</i>' : ''}</button>`).join('')}</div>` : '';
+    const tank = isTankFamily(f);
+    const placeControls = `<span id="pvPlaceBox"><label class="chk"><input type="checkbox" id="pvPlaceMode"${placeBoard.active ? ' checked' : ''}>放置板</label>${tank ? `<label class="chk"><input type="checkbox" id="pvTankWindows"${placeBoard.windows ? ' checked' : ''}>储罐窗户</label>` : ''}</span>`;
+    const placePanelHtml = `<div id="pvPlacePanel"${placeBoard.active ? '' : ' hidden'}>
+      <div class="preview-row place-controls">
+        <label>宽 X <input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"></label>
+        <label>深 Z <input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"></label>
+        <label>层数 Y <input id="pvPlaceLayers" type="number" min="1" max="32" value="${placeBoard.layers}"></label>
+        <label>编辑层 <select id="pvPlaceLayer"></select></label>
+        <label class="chk"><input type="checkbox" id="pvPlaceAuto"${placeBoard.auto ? ' checked' : ''}>自动连接</label>
+      </div>
+      <div class="place-grid" id="pvPlaceGrid"></div>
+      <div class="hint place-hint">点击放置或清空，右键固定当前分支。${tank ? '储罐按完整方形截面分组，相邻的独立储罐保留边框。' : ''}</div>
+    </div>`;
     let preview;
     if(branch && branch.kind === 'obj'){
-      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">点格子 = 放一个方块，再点一次清空；每格用哪个模型由 blockstate 规则按 4 邻居自动算（上面显示的就是算出来的分支），右键可手动钉住当前分支。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
+      preview = `<div class="preview-row">
+          <span id="previewGridBox"><span>拼接 X / Y / Z</span><input aria-label="拼接宽 X" id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input aria-label="拼接高 Y" id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input aria-label="拼接深 Z" id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
+          ${placeControls}
+        </div>${placePanelHtml}<div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
         <div class="preview-row">
-          <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
-          <span id="pvPlaceBox" title="放置板：点格子标记有方块，每个方块用哪个模型由 blockstate 规则 + 4 邻居自动算（右键 = 手动钉住当前分支）"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"><label class="chk" title="关掉后每格都用当前选中的分支平铺（旧的摆放方式）"><input type="checkbox" id="pvPlaceAuto"${placeBoard.auto ? ' checked' : ''}>自动连接</label></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">OBJ / MTL · 只读几何预览</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
           <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
@@ -2844,10 +3070,11 @@ const PWModelView = (() => {
           <button class="btn sm" data-preview-expand>放大</button>
         </div>`;
     }else if(branch && branch.elements.length){
-      preview = `<div id="pvPlacePanel" style="display:none"><div class="place-grid" id="pvPlaceGrid"></div><div class="hint" style="margin:6px 0 0">点格子 = 放一个方块，再点一次清空；每格用哪个模型由 blockstate 规则按 4 邻居自动算（上面显示的就是算出来的分支），右键可手动钉住当前分支。</div></div><div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
+      preview = `<div class="preview-row">
+          <span id="previewGridBox"><span>拼接 X / Y / Z</span><input aria-label="拼接宽 X" id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input aria-label="拼接高 Y" id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input aria-label="拼接深 Z" id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
+          ${placeControls}
+        </div>${placePanelHtml}<div class="preview-wrap" id="previewWrap"><canvas id="preview3d"></canvas></div>
         <div class="preview-row">
-          <span id="previewGridBox" title="按长宽高把同一个方块拼起来，看 CT/连接纹理的接缝"><span>拼接</span><input id="pvGx" type="number" min="1" max="3" value="${previewGrid[0]}"><input id="pvGy" type="number" min="1" max="3" value="${previewGrid[1]}"><input id="pvGz" type="number" min="1" max="3" value="${previewGrid[2]}"></span>
-          <span id="pvPlaceBox" title="放置板：点格子标记有方块，每个方块用哪个模型由 blockstate 规则 + 4 邻居自动算（右键 = 手动钉住当前分支）"><label class="chk"><input type="checkbox" id="pvPlaceMode">放置板</label><input id="pvPlaceW" type="number" min="1" max="6" value="${placeBoard.w}"><input id="pvPlaceH" type="number" min="1" max="6" value="${placeBoard.h}"><label class="chk" title="关掉后每格都用当前选中的分支平铺（旧的摆放方式）"><input type="checkbox" id="pvPlaceAuto"${placeBoard.auto ? ' checked' : ''}>自动连接</label></span>
           ${hasDynamic ? `<span id="previewAngleBox"><span>动态角度</span><input id="previewAngle" type="range" min="0" max="360" value="${previewAngle}"><b id="previewAngleV">${previewAngle}°</b></span>` : '<span class="hint">当前分支按静态模型显示</span>'}
           <span class="hint">拖动旋转 · Ctrl+滚轮缩放 · 右下角可拉伸</span>
           <button class="btn sm" data-preview-structure style="display:none" title="把当前拼接尺寸导出成 .litematic 结构文件（Litematica 里可直接回放接缝）">导出结构</button>
@@ -2871,7 +3098,7 @@ const PWModelView = (() => {
       const foot = storedMode
         ? `<div class="tex-foot"><span class="tex-edit-pill">画布编辑</span><button type="button" class="tex-rep-btn" data-tex-replace="${escapeHtml(t.path)}">替换</button></div>`
         : '';
-      return `<div class="tex" data-tex="${escapeHtml(t.path)}" title="${storedMode ? '点击直接打开画布编辑' : '点击查看 / 编辑纹理'}"><div class="tex-thumb">${t.data ? `<img src="${t.data}" alt="">` : '<span class="hint">无图</span>'}</div>` +
+      return `<div class="tex" data-tex="${escapeHtml(t.path)}" title="${storedMode ? '点击直接打开画布编辑' : '点击查看 / 编辑纹理'}"><div class="tex-thumb">${t.data ? (t.mcmeta?.animation && !t.connected ? '<canvas></canvas>' : `<img src="${t.data}" alt="">`) : '<span class="hint">无图</span>'}</div>` +
         `<div class="tex-name">${escapeHtml(t.name)}</div><div class="tex-meta">${escapeHtml(meta)}</div>${foot}</div>`;
     };
     const primaryHtml = primary.length
@@ -2889,8 +3116,6 @@ const PWModelView = (() => {
     observePreview();
     syncStructureButton();
     renderPlaceGrid();
-    const placePanel = $('#pvPlacePanel');
-    if(placePanel) placePanel.style.display = placeBoard.active ? '' : 'none';
     $('#detail').querySelectorAll('[data-branch]').forEach(el => {
       el.onclick = () => {
         currentBranchId = el.dataset.branch;
@@ -2906,9 +3131,11 @@ const PWModelView = (() => {
       };
     });
     $('#detail').querySelectorAll('[data-tex]').forEach(el => {
+      const t = f.textures.find(x => x.path === el.dataset.tex);
+      if(!t) return;
+      const canvas = el.querySelector('canvas');
+      if(canvas) playTexturePreview(canvas, t).catch(console.error);
       el.onclick = () => {
-        const t = f.textures.find(x => x.path === el.dataset.tex);
-        if(!t) return;
         if(storedMode){ openCanvasEditor(f, t); return; }
         showTextureModal(f, t);
       };
@@ -2931,12 +3158,38 @@ const PWModelView = (() => {
       fr.readAsDataURL(file);
     });
   }
+  async function playTexturePreview(canvas, texture, maxScale = 1, isOpen = () => canvas.isConnected){
+    const image = await imageOf(texture.data);
+    if(!isOpen()) return;
+    const playback = textureAnimation(image, texture.mcmeta.animation);
+    const source = playback?.canvas || image;
+    const w = source.naturalWidth || source.width, h = source.naturalHeight || source.height;
+    const scale = Math.max(1, Math.min(maxScale, Math.floor(512 / Math.max(w,h))));
+    canvas.width = w * scale;
+    canvas.height = h * scale;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    const start = performance.now();
+    function paint(){
+      if(!isOpen()) return;
+      const delay = playback?.sample(performance.now() - start);
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(source,0,0,canvas.width,canvas.height);
+      if(Number.isFinite(delay)) setTimeout(paint, Math.max(1, delay));
+    }
+    paint();
+  }
   function showTextureModal(f, t){
     modalTex = { f, t };
     const m = $('#modal'), cv = $('#modalCv');
     $('#modalTitle').textContent = f.id + ' / ' + t.name;
     $('#modalSub').textContent = t.kind === 'ct' ? '连接纹理图集 · 每格 16×16' : t.kind === 'scroll' ? '滚动纹理' : t.kind === 'animation' ? '动画纹理' : '普通纹理';
     m.classList.add('on');
+    if(t.mcmeta?.animation && !t.connected){
+      const session = modalTex;
+      playTexturePreview(cv, t, 8, () => modalTex === session).catch(console.error);
+      return;
+    }
     imageOf(t.data).then(im => {
       const scale = t.kind === 'ct' ? 512 / Math.max(im.naturalWidth, im.naturalHeight) : Math.min(512 / im.naturalWidth, 512 / im.naturalHeight, 8);
       const s = Math.max(1, Math.floor(scale) || 1);
@@ -3040,6 +3293,7 @@ const PWModelView = (() => {
             namespace:'create', blockId:f.id, family:f.id, zhName:f.zhName || displayNameOf(f.id),
             category:f.category,
             states:f.stateKeys.slice(0,80), models:f.modelKeys,
+            ...(isTankFamily(f) ? { rules:f.rules } : {}),
             branches:savedBranches,
             blockstates:['assets/create/blockstates/' + f.id + '.json'],
             slots,
@@ -3083,7 +3337,8 @@ const PWModelView = (() => {
         cardId:currentCardId,
         slotKey:t.path || t.name || t.slot,
         name:(f.zhName || f.id) + ' · ' + t.name,
-        path:t.path, kind:t.kind, width:w, height:h, data:t.data
+        path:t.path, kind:t.kind, width:w, height:h, data:t.data,
+        ...(t.connected ? {} : { mcmeta:t.mcmeta || null })
       });
     }catch(err){
       toast('打开画布失败：' + err.message);
@@ -3110,11 +3365,17 @@ const PWModelView = (() => {
     }
   }
   async function applyExternalTextureUpdate(payload){
-    if(!current) return;
+    if(!current || (payload.cardId || null) !== (currentCardId || null)) return;
     const key = String(payload.slotKey || '');
     const t = current.textures.find(x => x.path === key || x.name === key || x.slot === key);
     if(!t) return;
     t.data = payload.data;
+    if(!t.connected && Object.hasOwn(payload, 'mcmeta')){
+      t.mcmeta = payload.mcmeta;
+      t.animated = !!t.mcmeta?.animation;
+      if(t.kind === 'animation' || t.animated) t.kind = t.animated ? 'animation' : 'texture';
+      current.hasAnim = current.textures.some(texture => texture.animated);
+    }
     try{
       const im = await imageOf(payload.data);
       if(t.connected && im.naturalWidth === im.naturalHeight && [32,64,128].includes(im.naturalWidth)) t.grid = im.naturalWidth / 16;
@@ -3147,6 +3408,7 @@ const PWModelView = (() => {
         stateKeys:cr.states || [], stateCount:cr.stateCount || (cr.states || []).length,
         modelKeys:cr.models || [], modelCount:(cr.models || []).length,
         branches:savedBranches,
+        rules:cr.rules || savedTankRules(cr.blockId, cr.states, savedBranches),
         textures:slots.map(s => ({
           path:s.packPath, name:s.label || s.id, kind:s.kind || 'texture',
           connected:s.kind === 'ct', scroll:s.kind === 'scroll', animated:s.kind === 'animation',
@@ -3167,14 +3429,14 @@ const PWModelView = (() => {
   $('#file').onchange = e => {
     const f = e.target.files && e.target.files[0];
     e.target.value = '';
-    if(f) readFile(f);
+    if(f) loadPack(f);
   };
   $('#drop').addEventListener('dragover', e => { e.preventDefault(); $('#drop').style.borderColor = 'var(--accent)'; });
   $('#drop').addEventListener('dragleave', () => { $('#drop').style.borderColor = ''; });
   $('#drop').addEventListener('drop', e => {
     e.preventDefault(); $('#drop').style.borderColor = '';
     const f = e.dataTransfer.files && e.dataTransfer.files[0];
-    if(f) readFile(f);
+    if(f) loadPack(f);
   });
   $('#search').addEventListener('input', e => { query = e.target.value; renderList(); });
   $('#selectVisible').onclick = () => {
@@ -3306,19 +3568,13 @@ const PWModelView = (() => {
       return t ? { atlas:ap, grid:t.grid, layout:t.layout, empty:t.empty.map(v => v ? 1 : 0),
         leftB:t.leftB, rightB:t.rightB, topB:t.topB, bottomB:t.bottomB } : null;
     },
-    setBoard:(w, h, cells, auto) => {
-      placeBoard.w = w; placeBoard.h = h;
-      placeBoard.cells = cells.slice();
-      placeBoard.active = true;
+    setBoard:(w, h, cells, auto, layers = 1) => {
+      Object.assign(placeBoard, { w, h, layers, layer:0, cells:cells.slice(), active:true });
       if(auto != null) placeBoard.auto = !!auto;
       renderPlaceGrid();
       return repaintPlacePreview();
     },
-    plan:() => {
-      const p = boardPlan();
-      if(!p) return null;
-      return p.cells.map(c => c ? { source:c.source, nb:c.nb, parts:c.parts.map(x => x.b && x.b.key) } : null);
-    },
+    plan:() => boardPlan()?.map(c => c ? { source:c.source, nb:c.nb, parts:c.parts.map(x => x.b.key) } : null),
     select:id => { const f = families.find(x => x.id === id); return f ? selectFamily(f) : null; },
     pickBranch:id => { currentBranchId = id; },
     canvas:() => { const c = document.querySelector('#preview3d'); return c ? c.toDataURL('image/png') : null; }

@@ -1,5 +1,6 @@
 /* ---------------- 内嵌编辑器（真实工具） ---------------- */
-const EMBED_ID = { anim:'src-anim', color:'src-color', block:'src-block', composite:'src-composite', entity:'src-entity', ctex:'src-ctex' };
+const EMBED_ID = { color:'src-color', block:'src-block', composite:'src-composite', entity:'src-entity', ctex:'src-ctex' };
+const isTextureEditor = kind => kind === 'tex' || kind === 'ctex' || kind === 'anim';
 
 function b64utf8(b64){
   const bin = atob(b64.replace(/\s+/g, ''));
@@ -9,7 +10,7 @@ function b64utf8(b64){
 }
 const EMBED_DECODED = Object.create(null);
 function embedSource(kind){
-  const key = EMBED_ID[kind] ? kind : 'anim';
+  const key = isTextureEditor(kind) ? 'ctex' : kind;
   let raw = window.EMBEDDED_SOURCES && window.EMBEDDED_SOURCES[key];
   if(raw == null){
     const el = document.getElementById(EMBED_ID[key]);
@@ -419,11 +420,227 @@ function embeddedColorPickerScript(){
   return '<script>(' + embeddedColorPickerBootstrap.toString() + ')();<\/script>';
 }
 
+function blockEditorHTML(html){
+  const script = '<script>(' + blockMaterialBridge.toString() + ')();<\/script>';
+  return html.replace(
+    'uv:f.uv || [0,0,16,16], doubleSided:false',
+    'uv:f.uv || [0,0,16,16], doubleSided:!!f.doubleSided'
+  ).replace(/<\/body>/i, () => script + '</body>');
+}
+function blockMaterialBridge(){
+  const normalizeElement = normElement;
+  const opposite = {north:'south', south:'north', west:'east', east:'west', up:'down', down:'up'};
+  const faceAxis = {west:0, east:0, up:1, down:1, north:2, south:2};
+  normElement = element => {
+    const result = normalizeElement(element);
+    if(result.rotation) result.rotation.rescale = element.rotation.rescale === true;
+    for(const [direction, face] of Object.entries(result.faces)){
+      const angle = Number(element.faces[direction].rotation);
+      if(angle === 90 || angle === 180 || angle === 270){
+        face.uv ||= [0,0,16,16];
+        face.uv.turns = angle / 90;
+      }
+      const axis = faceAxis[direction];
+      face.doubleSided = result.from[axis] === result.to[axis] && !result.faces[opposite[direction]];
+    }
+    return result;
+  };
+  const rotatePoint = rotPoint;
+  rotPoint = (point, rotation) => {
+    const rotated = rotatePoint(point, rotation);
+    if(!rotation?.rescale || ![22.5, 45].includes(Math.abs(rotation.angle))) return rotated;
+    const axis = {x:0, y:1, z:2}[rotation.axis];
+    const scale = 1 / Math.cos(rotation.angle * Math.PI / 180);
+    return rotated.map((value, i) => i === axis ? value : rotation.origin[i] + (value - rotation.origin[i]) * scale);
+  };
+  const buildBlockModel = buildModel;
+  const viewBlockPoint = viewPoint;
+  const projectBlockPoint = proj;
+  let modelCenter = [8, 8, 8];
+  let modelScale = 1;
+  buildModel = () => {
+    buildBlockModel();
+    modelCenter = [8, 8, 8];
+    modelScale = 1;
+    if(!model.custom || !model.elements.length) return;
+    const corners = [];
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for(const {from, to, rotation} of model.elements){
+      for(const x of [from[0], to[0]]) for(const y of [from[1], to[1]]) for(const z of [from[2], to[2]]){
+        const point = rotPoint([x, y, z], rotation);
+        corners.push(point);
+        point.forEach((v, axis) => {
+          min[axis] = Math.min(min[axis], v);
+          max[axis] = Math.max(max[axis], v);
+        });
+      }
+    }
+    modelCenter = min.map((v, axis) => (v + max[axis]) / 2);
+    let radius = 0;
+    for(const point of corners){
+      radius = Math.max(radius, Math.hypot(...point.map((v, axis) => v - modelCenter[axis])));
+    }
+    modelScale = Math.min(1, 13.5 / radius);
+  };
+  viewPoint = point => viewBlockPoint(point.map((v, axis) => v + 8 - modelCenter[axis]));
+  proj = point => projectBlockPoint([point[0] * modelScale, point[1] * modelScale, point[2]]);
+  const drawTexturedQuad = drawQuad;
+  drawQuad = (polygon, image, uv, bright, frame) => {
+    const turns = uv.turns || 0;
+    let corners = polygon.map((_, i) => polygon[(i + turns) % 4]);
+    if(uv[0] > uv[2]) corners = [corners[1], corners[0], corners[3], corners[2]];
+    if(uv[1] > uv[3]) corners = [corners[3], corners[2], corners[1], corners[0]];
+    drawTexturedQuad(corners, image, uv, bright, frame);
+  };
+  const previews = parent.PWTexturePreviews;
+  const host = window.frameElement;
+  let tracking = false;
+  function paintMaterial(animation, frame){
+    if(animation.frame?.index === frame.index && animation.frame?.mix === frame.mix) return false;
+    animation.frame = frame;
+    parent.paintTextureFrame(animation.ctx, animation.image, animation.size, frame.index, frame.next, frame.mix);
+    return true;
+  }
+  function refreshMaterialFrames(){
+    texShade = {};
+    document.querySelectorAll('#matList canvas[data-thumb], #faceStrip canvas[data-thumb]').forEach(canvas => {
+      drawSlotThumb(canvas, canvas.dataset.thumb);
+    });
+    renderTexPreview();
+    draw();
+  }
+  scheduleAnim = () => {
+    const shouldPlay = animOn && animList().some(a => a.playable);
+    if(shouldPlay === tracking) return;
+    tracking = shouldPlay;
+    if(!tracking){ previews.untrack(host); return; }
+    previews.track(host, now => {
+      let next = Infinity, changed = false;
+      for(const a of animList()){
+        if(!a.playable) continue;
+        const frame = parent.textureTimelineFrame(a.timeline, now);
+        if(paintMaterial(a, frame)) changed = true;
+        next = Math.min(next, frame.deadline);
+      }
+      if(changed) refreshMaterialFrames();
+      return next;
+    });
+  };
+  animInfoText = a => (a.frame.index + 1) + '/' + a.frames + ' 帧';
+  const toggle = toggleAnim;
+  toggleAnim = () => {
+    toggle();
+    if(!animOn){
+      for(const a of animList()) paintMaterial(a, {index:a.timeline.frames[0].index, mix:0});
+      refreshMaterialFrames();
+    }
+    scheduleAnim();
+  };
+  $('#btnAnimPlay').onclick = toggleAnim;
+  loadTexture = (key, after) => {
+    const url = state.textures[key];
+    const image = new Image();
+    const info = texInfo;
+    const current = () => state.textures[key] === url && info === texInfo;
+    if(!url){
+      delete texImg[key]; delete info[key];
+      if(after) after();
+      return;
+    }
+    image.onload = () => {
+      if(!current()) return;
+      const width = image.naturalWidth, height = image.naturalHeight;
+      const card = parent.blockMaterialCard(state, key);
+      const size = parent.cardTextureFrameSize(card, width, height);
+      texImg[key] = image;
+      info[key] = {w:width, h:height, anim:null};
+      if(size.frames > 1){
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.naturalWidth = size.w;
+        canvas.height = canvas.naturalHeight = size.h;
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingEnabled = false;
+        const timeline = parent.textureFrameTimeline(size, parent.cardTextureMcmeta(card));
+        const first = timeline.frames[0].index;
+        const animation = {...size, index:0, ctx, image, size, timeline,
+          playable:timeline.frames.some(frame => frame.index !== first)};
+        paintMaterial(animation, {index:first, mix:0});
+        info[key].anim = animation;
+        texImg[key] = canvas;
+      }
+      texShade = {};
+      scheduleAnim();
+      if(after) after();
+    };
+    image.onerror = () => {
+      if(!current()) return;
+      delete texImg[key]; delete info[key];
+      if(after) after();
+    };
+    image.src = url;
+  };
+  window.addEventListener('pagehide', () => {
+    previews.untrack(host);
+    tracking = false;
+  });
+  window.BS.setMaterial = (slot, url, meta) => {
+    const key = slot || state.sel || model.slots[0]?.key;
+    if(!key) return;
+    if(meta) state.mcmeta[key] = meta;
+    else delete state.mcmeta[key];
+    setTexture(key, url);
+  };
+  window.BS.materialMeta = slot => state.mcmeta[slot];
+  window.BS.materialSize = slot => {
+    const info = texInfo[slot];
+    return info ? {w:info.w, h:info.h} : null;
+  };
+}
+function textureImportBridge(){
+  const open = openLoadImgModal;
+  const canvas = document.querySelector('#liThumb');
+  const addLayer = document.querySelector('#liAddLayer');
+  let preview;
+  let texture;
+  openLoadImgModal = (image, name, url, mcmeta) => {
+    open(image, name, url, mcmeta);
+    preview?.remove();
+    const size = parent.textureFrameSize(image.naturalWidth, image.naturalHeight, mcmeta);
+    texture = size.frames > 1 ? {anim:true, texSize:size, mcmeta} : null;
+    canvas.hidden = !!texture;
+    if(!texture) return;
+    const container = parent.document.createElement('div');
+    container.innerHTML = parent.texturePreviewHTML(texture, url);
+    preview = container.firstElementChild;
+    preview.style.cssText = 'display:block;width:46px;height:46px';
+    canvas.parentElement.style.overflow = 'hidden';
+    canvas.after(preview);
+    document.querySelector('#liDim').textContent = parent.texturePreviewLabel(size) + ' · 像素';
+  };
+  for(const [id, action] of [['liAddToProject','add'], ['liEditNew','edit']]){
+    const button = document.getElementById(id);
+    button.onclick = () => {
+      if(!pendingImg) return;
+      const {name, dataURL, meta} = pendingImg;
+      document.querySelector('#loadImgModal').classList.remove('show');
+      parent.postMessage({__pwAnim:1, type:'load-image-action', action, name, dataURL, mcmeta:meta}, '*');
+    };
+  }
+  const staticLayer = addLayer.onclick;
+  addLayer.onclick = async () => {
+    if(!texture) return staticLayer();
+    const {dataURL, name} = pendingImg;
+    document.querySelector('#loadImgModal').classList.remove('show');
+    try{
+      const frame = await parent.texturePoster(dataURL, texture);
+      importAsLayer(frame, {fitMode:'scale', name:name.replace(/\.[^.]+$/, '') || '导入图层'});
+    }catch(_){ toast('添加图层失败'); }
+  };
+}
 function mountEditor(t, host){
-  /* 传统纹理与自定义纹理统一使用新版可停靠纹理编辑器；动画使用动画工作室 */
-  const kind = t.kind === 'color' ? 'color' : t.kind === 'block' ? 'block'
-    : t.kind === 'composite' ? 'composite' : t.kind === 'entity' ? 'entity'
-    : (t.kind === 'ctex' || t.kind === 'tex') ? 'ctex' : 'anim';
+  const texture = isTextureEditor(t.kind);
+  const kind = texture ? 'ctex' : t.kind;
   const pane = document.createElement('div');
   pane.className = 'ed-pane on';
   pane.dataset.tab = t.id;
@@ -434,9 +651,11 @@ function mountEditor(t, host){
     return;
   }
   let html = src.replace(/<\/head>/i, '<style id="shell-skin">' + skinCSS() + '</style></head>');
+  if(kind === 'block') html = blockEditorHTML(html);
+  const scripts = embeddedColorPickerScript() + (texture ? '<script>(' + textureImportBridge.toString() + ')();<\/script>' : '');
   html = /<\/body>/i.test(html)
-    ? html.replace(/<\/body>/i, embeddedColorPickerScript() + '</body>')
-    : html + embeddedColorPickerScript();
+    ? html.replace(/<\/body>/i, () => scripts + '</body>')
+    : html + scripts;
   const fr = document.createElement('iframe');
   fr.className = 'ed-frame';
   fr.setAttribute('title', t.title);
@@ -444,7 +663,7 @@ function mountEditor(t, host){
   pane.appendChild(fr);
   host.appendChild(pane);
   t._pane = pane; t._frame = fr;
-  mountEditorPluginPanels(t, pane, kind);
+  mountEditorPluginPanels(t, pane, t.kind === 'anim' ? 'anim' : kind);
   fr.addEventListener('load', () => {
     rethemeFrame(fr);
     if(t.kind === 'color') return;   // 色彩拓展：独立工具，不接仓库保存
@@ -463,7 +682,7 @@ function mountEditor(t, host){
     injectEditorActions(fr, t);
     if(typeof PWExtensions !== 'undefined') PWExtensions.sendToFrame(fr);
     if(typeof PWShortcuts !== 'undefined'){ PWShortcuts.sendToFrame(fr); PWShortcuts.decorateFrame(fr, t); PWShortcuts.bindFrame(fr, t); }
-    if(t.kind === 'tex') setupTextureMode(fr, t);
+    if(texture) loadTextureEditor(fr, t);
     if(t.kind === 'block'){
       try{ fr.contentWindow.BS.load(t.payload && t.payload.block); }catch(e){}
     }
@@ -473,21 +692,7 @@ function mountEditor(t, host){
     if(t.kind === 'entity'){
       try{ fr.contentWindow.ES.load(t.payload && t.payload.armor); }catch(e){}
     }
-    if(t.kind === 'ctex'){
-      try{
-        fr.contentWindow.CT.load(Object.assign({full:t.payload && t.payload.full, guide:t.payload && t.payload.guide},
-          (t.payload && t.payload.ctex) || {}));
-      }catch(e){}
-    }
-    if(t.kind === 'anim' && t.payload && t.payload.full){
-      try{
-        const im = new Image();
-        im.onload = () => {
-          try{ fr.contentWindow.importStrip(im, t.payload.texSize); clearDirty(t); }catch(e){}
-        };
-        im.src = t.payload.full;
-      }catch(e){}
-    }
+
   });
 }
 
@@ -543,10 +748,10 @@ function pwPanelStyle(){
   document.head.appendChild(st);
 }
 function pwPanelKey(item){ return item.pluginId + '::' + item.panelId; }
-/* 某个编辑器可用哪些面板：同时用 tab 原始 kind 与归一化 kind 去匹配，'tex' 也能命中只写了 'ctex' 的声明 */
 function pwPanelList(t, kind){
   if(typeof PWPlugins === 'undefined' || typeof PWPlugins.editorPanels !== 'function') return [];
-  try{ return PWPlugins.editorPanels([kind, String((t && t.kind) || '')]) || []; }catch(_){ return []; }
+  const kinds = isTextureEditor(kind) ? ['ctex', t.kind] : [kind];
+  try{ return PWPlugins.editorPanels(kinds) || []; }catch(_){ return []; }
 }
 function pwPanelSig(list){
   return list.map(x => x.pluginId + '::' + x.panelId + '::' + x.title).join('|');
@@ -554,12 +759,15 @@ function pwPanelSig(list){
 /* 只下发元信息，不传像素 */
 function pwPanelCtx(t, kind){
   const p = (t && t.payload) || {};
+  const size = t && t._textureReady && t._frame.contentWindow.CT.getSize();
   let docW = 0, docH = 0;
-  if(p.ctex && (+p.ctex.w || +p.ctex.h)){
+  if(size){
+    docW = size.w; docH = size.h;
+  }else if(p.ctex && (+p.ctex.w || +p.ctex.h)){
     docW = Math.max(1, +p.ctex.w || 16); docH = Math.max(1, +p.ctex.h || 16);
   }else if(p.texSize && (+p.texSize.w || +p.texSize.h)){
     docW = Math.max(1, +p.texSize.w || 16); docH = Math.max(1, +p.texSize.h || 16);
-  }else if(kind === 'ctex' || kind === 'tex' || kind === 'anim'){
+  }else if(isTextureEditor(kind)){
     docW = 16; docH = 16;
   }
   const st = t && t._pwPanel;
@@ -771,7 +979,7 @@ window.addEventListener('message', e => {
   const d = e.data;
   if(!d || d.__pwCtex !== 1) return;
   if(d.type === 'dirty'){
-    const ct = S.tabs.find(x => (x.kind === 'ctex' || x.kind === 'tex') && x._frame && x._frame.contentWindow === e.source);
+    const ct = S.tabs.find(x => isTextureEditor(x.kind) && x._textureReady && x._frame && x._frame.contentWindow === e.source);
     if(ct) markDirty(ct);
   }
 });
@@ -779,7 +987,7 @@ window.addEventListener('message', e => {
   const d = e.data;
   if(!d || d.__pwBlock !== 1) return;
   if(d.type === 'dirty' && d.__pwCtex){
-    const ct = S.tabs.find(x => (x.kind === 'ctex' || x.kind === 'tex') && x._frame && x._frame.contentWindow === e.source);
+    const ct = S.tabs.find(x => isTextureEditor(x.kind) && x._textureReady && x._frame && x._frame.contentWindow === e.source);
     if(ct) markDirty(ct);
     return;
   }
@@ -899,14 +1107,11 @@ async function assetFileInFrame(w, asset){
 async function applyLibraryAsset(fr, t, asset){
   const w = fr.contentWindow;
   if(!w || !asset || !asset.url) return;
-  if(t.kind === 'anim'){
+  if(isTextureEditor(t.kind)){
     const f = await assetFileInFrame(w, asset);
-    if(typeof w.loadImageFile === 'function') w.loadImageFile(f, w.doImport);
-    return;
-  }
-  if(t.kind === 'ctex' || t.kind === 'tex'){
-    const f = await assetFileInFrame(w, asset);
-    if(typeof w.loadImage === 'function') w.loadImage(f);
+    const texture = PWImport.libraryAssetTexture(asset);
+    const meta = cardTextureMcmeta(texture);
+    if(typeof w.loadImage === 'function') w.loadImage(f, meta);
     return;
   }
   if(t.kind === 'composite'){
@@ -925,9 +1130,15 @@ async function applyLibraryAsset(fr, t, asset){
     return;
   }
   if(t.kind === 'block'){
+    const texture = PWImport.libraryAssetTexture(asset);
     const f = await assetFileInFrame(w, asset);
-    if(typeof w.importTexture === 'function') w.importTexture(f);
-    return;
+    const url = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(f);
+    });
+    if(fr.isConnected) w.BS.setMaterial(null, url, cardTextureMcmeta(texture)?.animation);
   }
 }
 function openEditorLibrary(fr, t){
@@ -949,9 +1160,9 @@ function openReferenceLibrary(fr){
     onPick: async asset => {
       const w = fr.contentWindow;
       if(!w || !asset.url) return;
-      const f = await assetFileInFrame(w, asset);
-      if(typeof w.rpImportFile === 'function') w.rpImportFile(f);
-      else toast('当前编辑器不支持参考图');
+      if(typeof w.rpLoadImage !== 'function'){ toast('当前编辑器不支持参考图'); return; }
+      try{ w.rpLoadImage(await textureReferenceURL(asset.url, PWImport.libraryAssetTexture(asset))); }
+      catch(err){ toast('参考图读取失败：' + err.message); }
     }
   });
 }
@@ -1094,7 +1305,9 @@ function openModelPreview(card, kind){
   host.innerHTML = '';
   const fr = document.createElement('iframe');
   fr.setAttribute('title', '预览：' + card.name);
-  fr.srcdoc = src.replace(/<\/head>/i, '<style id="shell-skin">' + skinCSS() + '</style></head>');
+  let html = src.replace(/<\/head>/i, '<style id="shell-skin">' + skinCSS() + '</style></head>');
+  if(kind === 'block') html = blockEditorHTML(html);
+  fr.srcdoc = html;
   host.appendChild(fr);
   pvFrame = fr;
   fr.addEventListener('load', () => {
@@ -1185,12 +1398,15 @@ function bindBlockPreview(){
 /* ---------------- 方块材质的绘画标签 ---------------- */
 function openBlockPaint(bt, d){
   if(!bt || !d) return;
-  const iw = Math.max(1, +d.width || 16);
-  const ih = Math.max(1, +d.height || 16);
-  /* 竖向条带（16×16×N）自动进动画编辑器，避免整条被压进单帧画布 */
-  const guessFrames = (ih > iw && ih % iw === 0) ? Math.round(ih / iw) : 1;
-  const frames = Math.max(1, +d.frames || guessFrames);
-  const isAnim = frames > 1 && ih === iw * frames;
+  const blockEditor = bt._frame.contentWindow.BS;
+  const dimensions = blockEditor.materialSize(d.slot);
+  const iw = dimensions?.w || +d.width || 16;
+  const ih = dimensions?.h || +d.height || 16;
+  const block = {mcmeta:{[d.slot]:blockEditor.materialMeta(d.slot)}};
+  const texture = blockMaterialCard(block, d.slot);
+  const frameSize = cardTextureFrameSize(texture, iw, ih);
+  const {frames} = frameSize;
+  const isAnim = frames > 1;
   const paintName = d.name || d.slot;
   if(isAnim){
     const existAnim = S.tabs.find(t => t.kind === 'anim' && t.payload && t.payload.blockPaint &&
@@ -1200,8 +1416,8 @@ function openBlockPaint(bt, d){
       id:'paint' + Date.now().toString(36),
       name:'绘画 · ' + paintName,
       full:d.data,
-      texSize:{ w:iw, h:iw, frames },
-      blockPaint:{ blockTab:bt.id, slot:d.slot, name:paintName, size:iw, anim:true, frames }
+      texSize:frameSize, mcmeta:cardTextureMcmeta(texture),
+      blockPaint:{blockTab:bt.id, slot:d.slot, name:paintName}
     };
     newTab('anim', payload.name, payload);
     return;
@@ -1225,10 +1441,13 @@ function applyPaintToBlock(t){
   const bt = S.tabs.find(x => x.id === bp.blockTab);
   if(!bt || !bt._frame){ toast('方块标签已经关闭，贴图没有应用'); return; }
   try{
-    const cv = fr.contentWindow.buildStripCanvas();
-    if(!cv) throw new Error('no canvas');
+    const win = fr.contentWindow;
+    const {w, h, frames} = win.CT.getSize();
+    const cv = h * frames <= 16384 ? win.buildStripCanvas({columns:1}) : win.buildStripCanvas();
+    const animation = frames > 1 ? {...win.buildMcmeta().animation, width:w, height:h} : null;
     const url = cv.toDataURL();
-    bt._frame.contentWindow.postMessage({__pwBlock:1, type:'set-texture', slot:bp.slot, data:url}, '*');
+    if(url === 'data:,') throw new Error('画布过大，无法生成 PNG');
+    bt._frame.contentWindow.BS.setMaterial(bp.slot, url, animation);
     clearDirty(t);
     activateTab(bt.id);
     closeTab(t.id, true);
@@ -1312,20 +1531,23 @@ function openCreatePaint(pt, d){
   if(exist){ activateTab(exist.id); return; }
   const w = Math.max(1, Math.min(2048, +d.width || 16));
   const h = Math.max(1, Math.min(2048, +d.height || 16));
-  const useCtex = (w !== 16 || h !== 16);
+  const mcmeta = parseTextureMcmeta(d.mcmeta);
+  const size = textureFrameSize(w, h, mcmeta || {});
+  const animated = size.frames > 1;
+  const kind = animated ? 'anim' : w !== 16 || h !== 16 ? 'ctex' : 'tex';
   const label = d.name || slotKey || '纹理';
   const payload = {
     id:'paint' + Date.now().toString(36),
     name:'绘画 · ' + label,
     full:d.data,
-    createPaint:{ pluginTab:pt.id, cardId:d.cardId || null, slotKey, name:label, useCtex }
+    createPaint:{pluginTab:pt.id, cardId:d.cardId || null, slotKey, name:label}
   };
-  if(useCtex){
-    payload.ctex = { w, h };
-    newTab('ctex', payload.name, payload);
-  }else{
-    newTab('tex', payload.name, payload);
-  }
+  if(animated){
+    payload.anim = true;
+    payload.texSize = size;
+    payload.mcmeta = mcmeta;
+  }else if(kind === 'ctex') payload.ctex = {w,h};
+  newTab(kind, payload.name, payload);
 }
 function applyPaintToCreate(t){
   const fr = t._frame;
@@ -1334,12 +1556,15 @@ function applyPaintToCreate(t){
   const pt = S.tabs.find(x => x.id === cp.pluginTab);
   if(!pt || !pt._pluginFrame){ toast('机械动力标签已经关闭，贴图没有应用'); return; }
   try{
-    const cv = cp.useCtex ? fr.contentWindow.CT.buildStripCanvas() : fr.contentWindow.buildStripCanvas();
-    if(!cv) throw new Error('no canvas');
+    const editor = fr.contentWindow.CT;
+    const cv = editor.buildStripCanvas();
+    const {frames} = editor.getSize();
+    const mcmeta = frames > 1 ? editor.snapshot().mcmeta : null;
     const url = cv.toDataURL('image/png');
+    if(url === 'data:,') throw new Error('画布过大，无法生成 PNG');
     pt._pluginFrame.contentWindow.postMessage({
       __pwPluginHost:1, type:'create-texture-updated',
-      data:{ cardId:cp.cardId, slotKey:cp.slotKey, data:url }
+      data:{cardId:cp.cardId, slotKey:cp.slotKey, data:url, mcmeta}
     }, '*');
     clearDirty(t);
     activateTab(pt.id);
@@ -1351,37 +1576,10 @@ function applyPaintToCreate(t){
 function saveEditorTab(t){
   const fr = t._frame;
   if(!fr || !fr.contentWindow){ toast('编辑器还没准备好'); return; }
-  if(t.kind === 'ctex'){
+  if(isTextureEditor(t.kind)){
+    if(!t._textureReady){ toast('编辑器还没准备好'); return; }
     try{
-      const cv = fr.contentWindow.CT.buildStripCanvas();
-      if(!cv) throw new Error('no canvas');
-      const hit = findCardAnywhere(t.payload && t.payload.id);
-      if(!hit){ toast('这张卡已经不在仓库里了'); return; }
-      const c = hit.card;
-      const fw = cv.width, fh = cv.height;
-      c.thumb = (typeof makeThumbDataURL === 'function')
-        ? makeThumbDataURL(cv, fw, fh)
-        : (() => {
-            const th = document.createElement('canvas'); th.width = th.height = 16;
-            const tg = th.getContext('2d'); tg.imageSmoothingEnabled = false;
-            tg.drawImage(cv, 0, 0, fw, fh, 0, 0, 16, 16);
-            return th.toDataURL();
-          })();
-      const cap = 2048;
-      const sc = Math.min(1, cap / Math.max(fw, fh));
-      const fc = document.createElement('canvas');
-      fc.width = Math.max(1, Math.round(fw * sc));
-      fc.height = Math.max(1, Math.round(fh * sc));
-      const fg = fc.getContext('2d'); fg.imageSmoothingEnabled = false;
-      fg.drawImage(cv, 0, 0, fc.width, fc.height);
-      c.full = fc.toDataURL();
-      c.badge = '纹理'; c.anim = false;
-      c.ctex = {w:fw, h:fh};
-      c.meta = fw + '×' + fh + ' · 自定义';
-      delete c.colors; delete c.block;
-      saveData(); clearDirty(t);
-      if($('#catList')) refreshList();
-      toast('已保存回仓库');
+      saveTextureEditor(fr, t);
     }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); }
     return;
   }
@@ -1442,77 +1640,91 @@ function saveEditorTab(t){
     }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); }
     return;
   }
-  try{
-    const cv = fr.contentWindow.buildStripCanvas();
-    if(!cv) throw new Error('no canvas');
-    const hit = findCardAnywhere(t.payload && t.payload.id);
-    if(!hit){ toast('这张卡已经不在仓库里了'); return; }
-    const c = hit.card;
-    const fw = cv.width, fh = cv.height;
-    const edDoc = fr.contentWindow.doc;
-    const frames = Math.max(1, (edDoc && edDoc.frames) || (fh > fw && fh % fw === 0 ? Math.round(fh / fw) : 1));
-    const frameW = (edDoc && edDoc.w) || fw;
-    const frameH = (edDoc && edDoc.h) || (frames > 1 ? Math.round(fh / frames) : fh);
-
-    c.thumb = (typeof makeThumbDataURL === 'function')
-      ? makeThumbDataURL(cv, frameW, frameH)
-      : (() => {
-          const th = document.createElement('canvas'); th.width = th.height = 16;
-          const tg = th.getContext('2d'); tg.imageSmoothingEnabled = false;
-          tg.drawImage(cv, 0, 0, frameW, frameH, 0, 0, 16, 16);
-          return th.toDataURL();
-        })();
-
-    const cap = 2048;
-    const sc = Math.min(1, cap / Math.max(fw, fh));
-    const fc = document.createElement('canvas');
-    fc.width = Math.max(1, Math.round(fw * sc));
-    fc.height = Math.max(1, Math.round(fh * sc));
-    const fg = fc.getContext('2d'); fg.imageSmoothingEnabled = false;
-    fg.drawImage(cv, 0, 0, fc.width, fc.height);
-    c.full = fc.toDataURL();
-
-    c.texSize = { w: frameW, h: frameH, frames };
-    c.anim = frames > 1;
-    c.badge = c.anim ? '动画' : '纹理';
-    c.meta = (frames > 1 ? (frameW + '×' + frameH + ' · ' + frames + ' 帧') : (fw + '×' + fh)) + ' · 刚刚';
-    saveData();
-    clearDirty(t);
-    if($('#catList')) refreshList();
-    toast('已保存回仓库');
-  }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); }
 }
 
-/* 丢掉编辑器里的修改，重新按仓库里的卡打开 */
+function saveTextureEditor(fr, t){
+  const hit = findCardAnywhere(t.payload && t.payload.id);
+  if(!hit){ toast('这张卡已经不在仓库里了'); return; }
+  const win = fr.contentWindow;
+  const size = win.CT.getSize();
+  const {w, h, frames} = size;
+  const animated = frames > 1;
+  const custom = !animated && (t.kind === 'ctex' || !!hit.card.ctex);
+  const cv = h * frames <= 16384 ? win.buildStripCanvas({columns:1}) : win.buildStripCanvas();
+  const full = cv.toDataURL('image/png');
+  if(full === 'data:,') throw new Error('画布过大，无法生成 PNG');
+  const mcmeta = {...cardTextureMcmeta(hit.card)};
+  const exported = win.buildMcmeta();
+  const texture = {...mcmeta.texture};
+  delete texture.blur;
+  delete texture.clamp;
+  Object.assign(texture, exported.texture);
+  if(Object.keys(texture).length) mcmeta.texture = texture;
+  else delete mcmeta.texture;
+  mcmeta.animation = exported.animation;
+  if(animated){
+    mcmeta.animation.width = w;
+    mcmeta.animation.height = h;
+  }else delete mcmeta.animation;
+  const next = {
+    full, thumb:makeThumbDataURL(cv, w, h), animDoc:win.CT.snapshot(),
+    texSize:size, anim:animated, badge:animated ? '动画' : '纹理',
+    meta:w + '×' + h + (animated ? ' · ' + frames + ' 帧' : custom ? ' · 自定义' : ' · 刚刚')
+  };
+  if(custom) next.ctex = {...hit.card.ctex, w, h};
+  if(Object.keys(mcmeta).length) next.mcmeta = mcmeta;
+  const c = hit.card;
+  const previous = {...c};
+  delete c.ctex; delete c.mcmeta; delete c.colors; delete c.style;
+  Object.assign(c, next);
+  if(c.ref) c.ref = {...c.ref, width:cv.width, height:cv.height, mcmeta:next.mcmeta || null};
+  if(!saveData()){
+    Object.keys(c).forEach(key => { if(!Object.hasOwn(previous, key)) delete c[key]; });
+    Object.assign(c, previous);
+    throw new Error('本地存储空间不足');
+  }
+  t.payload = c;
+  win.CT.markSaved();
+  clearDirty(t);
+  if($('#catList')) refreshList();
+  toast('已保存回仓库');
+}
+
 function revertEditorTab(t){
   const eds = $('#editors');
   if(t._pane){ t._pane.remove(); }
-  t._pane = null; t._frame = null;
+  t._pane = null; t._frame = null; t._textureReady = false;
+  const hit = findCardAnywhere(t.payload && t.payload.id);
+  if(hit) t.payload = hit.card;
   mountEditor(t, eds);
 }
 
-/* 纹理模式：用统一的可停靠纹理编辑器载入仓库贴图 / 模型彩绘数据 */
-function setupTextureMode(fr, t){
+function loadTextureEditor(fr, t){
+  const card = t.payload || {};
+  const mcmeta = cardTextureMcmeta(card);
+  const size = card.texSize || card.ctex || {};
+  const mode = card.anim || mcmeta?.animation || size.frames > 1 ? 'anim'
+    : card.ctex ? 'ctex' : t.kind === 'anim' && !card.full ? 'anim' : 'tex';
+  const paintSize = card.blockPaint && card.blockPaint.size;
   try{
-    const w = fr.contentWindow;
-    if(!w || !w.CT || typeof w.CT.load !== 'function') return;
-    const bp = t.payload && t.payload.blockPaint;
-    const ts = t.payload && t.payload.texSize;
-    const img = cardImage(t.payload);
-    const hasExplicitSize = !!((bp && bp.size) || (ts && ts.w && ts.h));
-    const initW = (bp && bp.size) ? bp.size : (ts && ts.w) ? ts.w : (hasExplicitSize ? 16 : 0);
-    const initH = (bp && bp.size) ? bp.size : (ts && ts.h) ? ts.h : (hasExplicitSize ? 16 : 0);
-    w.CT.load({
-      mode: 'tex',
-      w: initW,
-      h: initH,
-      full: img || '',
-      guide: t.payload && t.payload.guide,
-      layerName: (t.payload && t.payload.name) || '底图',
-      onLoad: () => clearDirty(t)
+    fr.contentWindow.CT.load({
+      mode,
+      w: size.w || paintSize,
+      h: size.h || paintSize,
+      frames: size.frames,
+      full: cardImage(card) || '',
+      anim: card.animDoc,
+      mcmeta,
+      guide: card.guide,
+      layerName: card.name || '底图',
+      onLoad: () => {
+        if(t._frame !== fr) return;
+        t._textureReady = true;
+        clearDirty(t);
+        pwPanelPost(t);
+      }
     });
-    clearDirty(t);
-  }catch(e){}
+  }catch(e){ toast('载入失败：' + (e && e.message || '未知错误')); }
 }
 
 /* ============================================================

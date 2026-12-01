@@ -195,7 +195,7 @@ function homeHTML(){
 
 /* ---------------- 最近打开 / 回收站 ---------------- */
 function libThumbHTML(c){
-  if(c && c.thumb) return '<canvas width="16" height="16" data-swatch="1" data-src="' + c.thumb + '"></canvas>';
+  if(c && (c.thumb || c.full)) return texturePreviewHTML(c, undefined, {lazy:true});
   return iconSVG('tex', 18);
 }
 function recentHTML(){
@@ -347,8 +347,8 @@ function cardHTML(c){
   let thumb;
   if(isFolder){
     thumb = `<div class="thumb">${iconSVG('folder', 56)}${badge}${pickbox}</div>`;
-  } else if(c.thumb){
-    thumb = `<div class="thumb"><canvas width="16" height="16" data-swatch="1" data-src="${c.thumb}"></canvas>${badge}${pickbox}</div>`;
+  } else if(c.thumb || c.full){
+    thumb = `<div class="thumb">${texturePreviewHTML(c, undefined, {lazy:true})}${badge}${pickbox}</div>`;
   } else if(c.colors){
     thumb = `<div class="thumb"><canvas width="16" height="16" data-swatch="1"
       data-colors='${JSON.stringify(c.colors)}' data-style="${c.style || 'noise'}"
@@ -660,7 +660,10 @@ function createCardFromImageElement(fileName, img, opts){
   if(!currentWS()){ toast('先新建一个工作区'); return null; }
   const iw = img.naturalWidth || img.width || 16;
   const ih = img.naturalHeight || img.height || 16;
-  const cap = 2048;
+  const mcmeta = parseTextureMcmeta(opts.mcmeta);
+  const sourceSize = textureFrameSize(iw, ih, mcmeta || (opts.anim !== false && iw <= 256 ? null : {}));
+  const animated = sourceSize.frames > 1;
+  const cap = animated ? Infinity : 2048;
   const sc = Math.min(1, cap / Math.max(iw, ih));
   const fw = Math.max(1, Math.round(iw * sc));
   const fh = Math.max(1, Math.round(ih * sc));
@@ -670,20 +673,20 @@ function createCardFromImageElement(fileName, img, opts){
   fg.drawImage(img, 0, 0, fw, fh);
   const full = fc.toDataURL('image/png');
 
-  const isAnimStrip = (opts.anim !== false) && (fh > fw) && (fh % fw === 0) && (fw <= 256);
-  const frames = isAnimStrip ? Math.round(fh / fw) : 1;
-  const frameH = isAnimStrip ? fw : fh;
-  const thumb = makeThumbDataURL(fc, fw, frameH);
+  const size = animated ? sourceSize : {w:fw, h:fh, frames:1};
+  const {frames} = size;
+  const thumb = makeThumbDataURL(fc, size.w, size.h);
   const baseName = String(fileName || '图像').replace(/\.[a-z0-9]+$/i, '') || '图像';
   const card = {
     id: 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2,5),
     name: baseName,
-    meta: (frames > 1 ? (fw + '×' + frameH + ' · ' + frames + ' 帧') : (fw + '×' + fh)) + ' · 刚刚',
+    meta: texturePreviewLabel(size) + ' · 刚刚',
     badge: frames > 1 ? '动画' : '纹理',
     anim: frames > 1,
-    texSize: { w: fw, h: frameH, frames },
+    texSize: size,
     thumb, full
   };
+  if(mcmeta) card.mcmeta = mcmeta;
   if(!cats().length) cats().push({ id: uidWs(), name: '默认', open: true, cards: [] });
   cats()[0].cards.unshift(card);
   if(!opts.stayCurrent){
@@ -705,7 +708,8 @@ function handleEditorLoadImageAction(d){
     const isEdit = d.action === 'edit';
     const card = createCardFromImageElement(d.name || 'image.png', img, {
       stayCurrent: !isEdit,
-      openEdit: isEdit
+      openEdit: isEdit,
+      mcmeta: d.mcmeta
     });
     if(card && !isEdit){
       toast('已增添到当前工作区：' + card.name);
@@ -732,13 +736,15 @@ function openShellLoadImageModal(fileName, dataURL, img){
   const iw = img.naturalWidth || img.width || 16;
   const ih = img.naturalHeight || img.height || 16;
   const edTab = findTargetTextureEditorTab();
+  const size = textureFrameSize(iw, ih, iw <= 256 ? null : {});
+  const preview = {anim:size.frames > 1, texSize:size};
   $('#dlgTitle').innerHTML = iconSVG('tex', 14) + '加载图像';
   $('#dlgBody').innerHTML =
     '<div class="li-head">' +
-      '<div class="li-thumb"><canvas id="shLiThumb" width="50" height="50"></canvas></div>' +
+      '<div class="li-thumb">' + texturePreviewHTML(preview, dataURL) + '</div>' +
       '<div class="li-meta">' +
         '<div class="li-name">' + esc(fileName || 'image.png') + '</div>' +
-        '<div class="li-dim">' + iw + ' × ' + ih + ' 像素</div>' +
+        '<div class="li-dim">' + texturePreviewLabel(size) + ' · 像素</div>' +
       '</div>' +
     '</div>' +
     '<div class="li-sec">添加到项目</div>' +
@@ -768,13 +774,6 @@ function openShellLoadImageModal(fileName, dataURL, img){
       '</button>' +
     '</div>';
 
-  const tc = $('#shLiThumb');
-  if(tc){
-    const tg = tc.getContext('2d'); tg.imageSmoothingEnabled = false;
-    const sc = Math.min(tc.width / Math.max(1, iw), tc.height / Math.max(1, ih));
-    const dw = Math.max(1, Math.round(iw * sc)), dh = Math.max(1, Math.round(ih * sc));
-    tg.drawImage(img, Math.floor((tc.width - dw) / 2), Math.floor((tc.height - dh) / 2), dw, dh);
-  }
   dlgOkFn = null;
   if($('#dlgOk')) $('#dlgOk').style.display = 'none';
   if($('#dlgCancel')){ $('#dlgCancel').style.display = ''; $('#dlgCancel').textContent = '关闭'; }
@@ -782,27 +781,24 @@ function openShellLoadImageModal(fileName, dataURL, img){
   paintIcons($('#modal'));
 
   if($('#shLiLayer') && edTab){
-    $('#shLiLayer').onclick = () => {
+    $('#shLiLayer').onclick = async () => {
       closeDialog();
       try{
         const w = edTab._frame.contentWindow;
-        const im = new w.Image();
-        im.onload = () => {
-          w.importAsLayer(im, { fitMode: (iw > w.doc.w || ih > w.doc.h) ? 'expand' : 'keep', allFrames: true, name: String(fileName || '导入图层').replace(/\.[a-z0-9]+$/i, '') });
-          activateTab(edTab.id);
-          toast('已作为图层添加到「' + edTab.title + '」');
-        };
-        im.src = dataURL;
+        const frame = await texturePoster(dataURL, preview);
+        w.importAsLayer(frame, {fitMode:(size.w > w.doc.w || size.h > w.doc.h) ? 'expand' : 'keep', allFrames:true, name:String(fileName || '导入图层').replace(/\.[a-z0-9]+$/i, '')});
+        activateTab(edTab.id);
+        toast('已作为图层添加到「' + edTab.title + '」');
       }catch(e){ toast('添加图层失败'); }
     };
   }
   if($('#shLiRef') && edTab){
-    $('#shLiRef').onclick = () => {
+    $('#shLiRef').onclick = async () => {
       closeDialog();
       try{
         const w = edTab._frame.contentWindow;
         if(typeof w.rpLoadImage === 'function'){
-          w.rpLoadImage(dataURL, fileName || '参考图', null, { w: iw, h: ih });
+          w.rpLoadImage(await textureReferenceURL(dataURL, preview));
           if(typeof w.rpCenterShow === 'function') w.rpCenterShow(true);
           activateTab(edTab.id);
           toast('已载入为参考图像：' + fileName);

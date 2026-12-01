@@ -82,6 +82,55 @@ for (const a of manifest.sw_assets || []) {
   ok('sw_asset 存在 ' + a, fs.existsSync(p));
 }
 
+const gifPage = fs.readFileSync(path.join(ROOT, 'plugins/gif-export/plugin.html'), 'utf8');
+const gifScript = gifPage.match(/<script>([\s\S]*?)<\/script>/)[1];
+const crops = [];
+const gifControls = new Map();
+const gifSandbox = {
+  window: { addEventListener() {}, parent: { postMessage() {} } },
+  document: {
+    querySelector(id) {
+      if (!gifControls.has(id)) gifControls.set(id, { addEventListener() {}, querySelector() { return null; }, appendChild() {} });
+      return gifControls.get(id);
+    },
+    createElement() {
+      return {
+        style: {},
+        getContext() {
+          let crop;
+          return {
+            clearRect() {},
+            drawImage(_image, x, y) { crop = [x, y]; crops.push(crop); },
+            getImageData() { return { data: Uint8ClampedArray.of(32 * crop[0], 32 * crop[1], 0, 255) }; },
+            createImageData() { return { data: new Uint8ClampedArray(4) }; },
+            putImageData() {}
+          };
+        }
+      };
+    }
+  },
+  crops
+};
+vm.createContext(gifSandbox);
+gifSandbox.document.querySelector('#previewWrap').getBoundingClientRect = () => ({width: 100, height: 100});
+const gifResult = await vm.runInContext(gifScript.replace('})();', `return (async () => {
+  playing = false;
+  q('#delay').value = '';
+  current = {frameW: 2, frameH: 3, frameCount: 4, animation: {frametime: 2, frames: [{index: 3, time: 5}, 0, 3, 70]}};
+  await decodeFrames({naturalWidth: 4, naturalHeight: 6});
+  const delays = frameCache.map((_, i) => playbackDelay(i));
+  const bytes = encodeGif({width: 1, height: 1, frames: frameCache.map(frame => frame.pixels), delays, loop: true});
+  return {delays, bytes};
+})();\n})();`), gifSandbox);
+ok('GIF 网格取样与重复帧缓存', JSON.stringify(crops) === '[[2,3],[0,0]]');
+ok('GIF 原始播放序列时长', JSON.stringify(gifResult.delays) === '[250,100,100]');
+const gceDelays = [];
+for (let i = 0; i < gifResult.bytes.length - 5; i++) {
+  const b = gifResult.bytes;
+  if (b[i] === 0x21 && b[i + 1] === 0xf9 && b[i + 2] === 4) gceDelays.push(b[i + 4] | b[i + 5] << 8);
+}
+ok('GIF 文件写入每帧时长', JSON.stringify(gceDelays) === '[25,10,10]');
+
 /* ---------- 结果 ---------- */
 console.log('\n' + (fail === 0 ? 'SMOKE PASS' : 'SMOKE FAIL') + '  pass=' + pass + ' fail=' + fail);
 if (fail) {

@@ -1,7 +1,7 @@
 {
   "id": "gif-export",
   "name": "GIF 导出",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 1,
   "description": "把仓库里的动画纹理（或本地动画 PNG 条带）逐帧编码成 GIF，支持帧间隔、循环次数与整数倍缩放。",
   "author": "ClastarStudio",

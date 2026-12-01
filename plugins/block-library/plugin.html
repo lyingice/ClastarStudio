@@ -43,6 +43,11 @@
   .filebox input{display:none}
   .src-line{display:flex;align-items:center;gap:5px;font-size:9.5px;color:#9fc885;margin-top:6px;min-height:15px;word-break:break-all}
   .cat-list{flex:1;min-height:60px;overflow:auto;display:flex;flex-direction:column;gap:2px;padding-right:2px}
+  .cat-list,.grid{scrollbar-color:#4a4a4a #141414;scrollbar-width:thin}
+  .cat-list::-webkit-scrollbar,.grid::-webkit-scrollbar{width:10px;height:10px}
+  .cat-list::-webkit-scrollbar-track,.grid::-webkit-scrollbar-track{background:#141414}
+  .cat-list::-webkit-scrollbar-thumb,.grid::-webkit-scrollbar-thumb{background:#4a4a4a;border:2px solid #141414}
+  .cat-list::-webkit-scrollbar-thumb:hover,.grid::-webkit-scrollbar-thumb:hover{background:#5e5e5e}
   .cat{display:flex;align-items:center;gap:6px;padding:5px 6px;background:#252525;border:1px solid #121212;cursor:pointer;font-size:10.5px;color:#ccc}
   .cat:hover{background:#2e332b;border-color:#7c9f62}
   .cat.on{background:#394632;border-color:var(--accent);color:#fff}
@@ -67,15 +72,17 @@
   .slot.on{background:#394632;border-color:var(--accent2);box-shadow:inset 0 0 0 1px var(--accent)}
   .slot img{width:52px;height:52px;object-fit:contain;image-rendering:pixelated;display:block;pointer-events:none}
   .slot .ph{width:34px;height:34px;border:1px dashed #4a4a4a;display:grid;place-items:center;font-size:9px;color:#5f5f5f;pointer-events:none}
+  .slot .ph.failed{color:#f3c584;border-color:#a87b48}
+  .slot .thumb-warning{position:absolute;right:1px;bottom:1px;padding:0 2px;background:#37291e;color:#f3c584;font-size:8px;font-style:normal}
   .slot .pick{position:absolute;right:0;top:0;width:13px;height:13px;display:none;place-items:center;background:var(--accent);color:#fff;font-size:9px;font-style:normal;line-height:1}
   .slot.on .pick{display:grid}
   .slot .mark{position:absolute;left:1px;bottom:1px;font-size:8px;font-style:normal;padding:0 2px;background:#2f4226;border:1px solid var(--accentd);color:#d7f2c2;pointer-events:none}
   .empty{grid-column:1/-1;padding:24px 12px;text-align:center;color:#888;font-size:10px;line-height:1.8}
   .tip{position:fixed;left:0;top:0;z-index:60;pointer-events:none;opacity:0;transition:opacity .1s;
-    background:#12122b;border:2px solid #3b3b8f;box-shadow:0 3px 12px #000a;padding:6px 9px;max-width:300px}
+    background:#232920;border:2px solid var(--accentd);box-shadow:inset 0 1px 0 #ffffff16,0 3px 12px #000a;padding:6px 9px;max-width:300px;overflow-wrap:anywhere}
   .tip.on{opacity:1}
-  .tip b{display:block;font-size:11.5px;color:#fff;margin-bottom:2px}
-  .tip .tid{display:block;font-family:ui-monospace,Consolas,monospace;font-size:9px;color:#9a9aff}
+  .tip b{display:block;font-size:11.5px;color:var(--txt);margin-bottom:2px}
+  .tip .tid{display:block;font-family:ui-monospace,Consolas,monospace;font-size:9px;color:#acd58f}
   .tip .tmeta{display:block;font-size:9px;color:#c9c9c9;margin-top:2px}
   .tip .tmod{display:block;font-size:8.5px;color:#8f8f8f;margin-top:1px}
   .toast{position:fixed;left:50%;bottom:14px;transform:translate(-50%,10px);background:#2b2b2b;border:2px solid #111;color:#fff;padding:6px 12px;font-size:10.5px;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;max-width:90%;z-index:70;text-align:center}
@@ -131,6 +138,7 @@
           <button class="chip" id="btnRender2D" title="用原版物品图标（2D 纹理）代替 3D 方块预览">2D 图标</button>
           <button class="chip" id="pickVisible">全选可见</button>
           <button class="chip" id="pickNone">取消可见</button>
+          <button type="button" class="chip" id="retryThumbs" hidden>重试失败缩略图</button>
           <span class="count" id="gridCount">0</span>
         </div>
         <div class="grid" id="grid"><div class="empty">正在读取本地原版方块…</div></div>
@@ -141,13 +149,6 @@
 </div>
 <div class="tip" id="tip"></div>
 <div class="toast" id="toast"></div>
-
-<!-- =====================================================================
-     BEGIN INLINE three.js r160 UMD (vendor/three.min.js)
-     插件 iframe 的 CSP 是 script-src 'unsafe-inline'，加载不了外部 <script src>
-/* three.js 由宿主注入（manifest.vendor = ["three"]），插件不再内联 */
-</script>
-<!-- END INLINE three.js -->
 
 <script>
 (function(){
@@ -178,11 +179,15 @@
       im.src = url;
     });
   }
-  function call(method, params){
+  function call(method, params, timeout){
     return ready.then(function(){
       return new Promise(function(resolve, reject){
         var requestId = ++seq;
-        pending.set(requestId, { resolve:resolve, reject:reject });
+        var timer = timeout && setTimeout(function(){
+          pending.delete(requestId);
+          reject(new Error('读取纹理超时'));
+        }, timeout);
+        pending.set(requestId, { resolve:resolve, reject:reject, timer:timer });
         window.parent.postMessage({
           __pwPluginHost:1, pluginId:PLUGIN_ID, type:'api', requestId:requestId,
           method:method, params:params || {}
@@ -192,9 +197,11 @@
   }
   window.addEventListener('message', function(e){
     var d = e.data;
-    if(!d || d.__pwPluginHost !== 1) return;
+    if(e.source !== window.parent || !d || d.__pwPluginHost !== 1) return;
     if(d.type === 'host-ready'){
+      if(!readyResolve) return;
       readyResolve();
+      readyResolve = null;
       q('#hostState').textContent = '已连接 · ' + ((d.plugin && d.plugin.name) || '宿主');
       boot();
       return;
@@ -203,6 +210,7 @@
       var p = pending.get(d.requestId);
       if(!p) return;
       pending.delete(d.requestId);
+      clearTimeout(p.timer);
       if(d.ok) p.resolve(d.result);
       else p.reject(new Error(d.error || '宿主 API 失败'));
     }
@@ -352,60 +360,199 @@
       down: {slot:pick('down',  map.bottom || map.side || map.all)}
     }};
   }
-  /* ---------- 原版模型数据（local/vanilla/blockmodels.json） ---------- */
-  var VANILLA = null;
-  var TEX_BY_KEY = null;
-  /* 原版模型数据不内嵌（1.6MB base64 会撑爆 localStorage），运行时 fetch models/1.20.1.json */
-  var MC_MODELS_B64 = '';
-  function texKeyIndex(){
-    if(TEX_BY_KEY) return TEX_BY_KEY;
-    TEX_BY_KEY = {};
-    (items || []).forEach(function(it){
-      (it.texPaths || []).forEach(function(p){
-        var m = /textures\/(.+?)\.png$/i.exec(p);
-        if(m) TEX_BY_KEY[m[1]] = p;
+  /* ---------- Java Edition 方块状态与模型 ---------- */
+  var modelRequests = new Map();
+  var localModelIndex = null;
+  var ASSET_PATH = /^assets\/([a-z0-9_.-]+)\/(blockstates\/|models\/block\/|textures\/block\/)([a-z0-9_.\/-]+)\.(json|png(?:\.mcmeta)?)$/;
+  var DIRECTIONS = ['north', 'east', 'south', 'west', 'up', 'down'];
+  var PREVIEW_STATE = {
+    facing:'south', horizontal_facing:'south', axis:'y', half:'lower', hinge:'left', open:'false',
+    type:'bottom', shape:'straight', face:'floor', attachment:'floor', vertical_direction:'up', thickness:'tip',
+    powered:'false', lit:'true', waterlogged:'false', occupied:'false', snowy:'false', stage:'0',
+    up:'true', down:'false', north:'false', east:'false', south:'false', west:'false'
+  };
+  function resourceId(value){
+    if(typeof value !== 'string') return '';
+    return value.includes(':') ? value : 'minecraft:' + value;
+  }
+  function parseState(key){
+    var state = Object.create(null);
+    if(key) key.split(',').forEach(function(pair){
+      var parts = pair.split('=');
+      state[parts[0]] = parts[1];
+    });
+    return state;
+  }
+  function matchesState(test, state){
+    return !test || Object.keys(test).every(function(key){
+      var value = test[key];
+      if(key === 'AND') return Array.isArray(value) && value.every(function(child){ return matchesState(child, state); });
+      if(key === 'OR') return Array.isArray(value) && value.some(function(child){ return matchesState(child, state); });
+      if(typeof value !== 'string' || state[key] == null) return false;
+      var negate = value.startsWith('!');
+      var match = (negate ? value.slice(1) : value).split('|').includes(state[key]);
+      return negate ? !match : match;
+    });
+  }
+  function preferredValue(key, values){
+    var preferred = PREVIEW_STATE[key];
+    if(key === 'half' && values.has('bottom')) preferred = 'bottom';
+    if(values.has(preferred)) return preferred;
+    if((DIRECTIONS.includes(key) || key === 'wall') && values.has('none')) return 'none';
+    if(values.has('false')) return 'false';
+    var sorted = Array.from(values).sort(function(a, b){ return Number(a) - Number(b) || (a < b ? -1 : a > b ? 1 : 0); });
+    return key === 'age' ? sorted[sorted.length - 1] : sorted[0];
+  }
+  function collectProperties(condition, properties){
+    Object.entries(condition || {}).forEach(function(pair){
+      var key = pair[0], value = pair[1];
+      if(key === 'OR' || key === 'AND'){
+        if(Array.isArray(value)) value.forEach(function(clause){ collectProperties(clause, properties); });
+        return;
+      }
+      if(typeof value !== 'string') return;
+      var values = properties[key] || (properties[key] = new Set());
+      var alternatives = value.replace(/^!/, '').split('|');
+      alternatives.forEach(function(part){ values.add(part); });
+      if(alternatives.every(function(part){ return part === 'true' || part === 'false'; })){
+        values.add('false'); values.add('true');
+      }
+    });
+  }
+  function stableModel(choice){
+    var choices = Array.isArray(choice) ? choice : [choice];
+    return choices.reduce(function(best, candidate){
+      if(!candidate || typeof candidate.model !== 'string') return best;
+      if([candidate.x, candidate.y].some(function(angle){
+        return angle != null && (!Number.isInteger(angle) || angle % 90 !== 0);
+      })) return best;
+      return !best || (candidate.weight || 1) > (best.weight || 1) ? candidate : best;
+    }, null);
+  }
+  function stateParts(definition){
+    if(definition.variants){
+      var variants = Object.entries(definition.variants).map(function(entry){
+        return { state:parseState(entry[0]), model:stableModel(entry[1]) };
+      }).filter(function(entry){ return entry.model && entry.model.model; });
+      var properties = Object.create(null);
+      variants.forEach(function(entry){ collectProperties(entry.state, properties); });
+      function score(entry){
+        return Object.entries(entry.state).reduce(function(total, pair){
+          return total + (pair[1] === preferredValue(pair[0], properties[pair[0]]) ? 0 : 1);
+        }, 0);
+      }
+      variants.sort(function(a, b){ return score(a) - score(b); });
+      if(!variants.length) return [];
+      var first = variants[0];
+      var parts = [{ model:first.model, y:0 }];
+      var upper = first.state.half === 'lower' && variants.find(function(entry){
+        return entry.state.half === 'upper' && Object.keys(first.state).every(function(key){
+          return key === 'half' || entry.state[key] === first.state[key];
+        });
+      });
+      if(upper) parts.push({ model:upper.model, y:16 });
+      return parts;
+    }
+    var multipart = Array.isArray(definition.multipart) ? definition.multipart.filter(Boolean) : [];
+    var properties = Object.create(null), state = Object.create(null);
+    multipart.forEach(function(part){ collectProperties(part.when, properties); });
+    Object.keys(properties).forEach(function(key){ state[key] = preferredValue(key, properties[key]); });
+    return multipart.filter(function(part){ return matchesState(part.when, state); }).map(function(part){
+      return { model:stableModel(part.apply), y:0 };
+    }).filter(function(part){ return part.model && part.model.model; });
+  }
+  function numericVector(value, size){
+    return Array.isArray(value) && value.length === size && value.every(Number.isFinite);
+  }
+  function validElement(el){
+    if(!el || !numericVector(el.from, 3) || !numericVector(el.to, 3)) return false;
+    var rot = el.rotation;
+    return !rot || (numericVector(rot.origin, 3) && ['x','y','z'].includes(rot.axis) && [-45,-22.5,0,22.5,45].includes(rot.angle));
+  }
+  function resolveResourceModel(id, models, cache, seen){
+    if(cache.has(id)) return cache.get(id);
+    if(seen.has(id) || !Object.hasOwn(models, id)) return null;
+    var model = models[id];
+    if(!model || typeof model !== 'object') return null;
+    seen.add(id);
+    var parent = model.parent && resolveResourceModel(resourceId(model.parent), models, cache, seen);
+    seen.delete(id);
+    var textures = Object.assign(Object.create(null), parent && parent.textures);
+    Object.entries(model.textures || {}).forEach(function(pair){
+      var value = pair[1];
+      if(typeof value === 'string') textures[pair[0]] = value.startsWith('#') ? value : resourceId(value);
+    });
+    var elements = Array.isArray(model.elements) ? model.elements.filter(validElement) : (parent && parent.elements);
+    var result = { textures:textures, elements:elements };
+    cache.set(id, result);
+    return result;
+  }
+  function resolvedTexture(ref, textures){
+    var seen = new Set();
+    while(typeof ref === 'string' && ref.startsWith('#')){
+      if(seen.has(ref)) return '';
+      seen.add(ref);
+      ref = textures[ref.slice(1)];
+    }
+    return resourceId(ref);
+  }
+  function compileParts(parts, definitions, textureById, cache){
+    var els = [], map = Object.create(null);
+    parts.forEach(function(part){
+      var id = resourceId(part.model.model);
+      var md = resolveResourceModel(id, definitions.models, cache, new Set());
+      if(!md || !md.elements) return;
+      md.elements.forEach(function(el){
+        var faces = Object.create(null);
+        Object.entries(el.faces || {}).forEach(function(pair){
+          var dir = pair[0], face = pair[1];
+          if(!face || !Object.hasOwn(BOX_FACES, dir)) return;
+          var slot = resolvedTexture(face.texture, md.textures);
+          var path = textureById.get(slot);
+          if(!path || slot === 'minecraft:block/grass_block_side_overlay') return;
+          map[slot] = path;
+          faces[dir] = {
+            slot:slot, uv:numericVector(face.uv, 4) ? face.uv : defaultFaceUV(dir, el.from, el.to),
+            rot:[90,180,270].includes(face.rotation) ? face.rotation : 0, tint:face.tintindex
+          };
+        });
+        if(Object.keys(faces).length){
+          els.push({ from:el.from, to:el.to, rot:el.rotation, shade:el.shade, faces:faces,
+            stateModel:part.model, offsetY:part.y });
+        }
       });
     });
-    return TEX_BY_KEY;
+    return els.length ? { model:'v:' + resourceId(parts[0].model.model).split('/').pop(), map:map, els:els } : null;
   }
-  function decodeInlineModels(){
-    try{
-      var b64 = String(MC_MODELS_B64 || '').replace(/\/[\*]__MC_MODELS_B64_(START|END)__[\*]\//g, '');
-      if(b64.length < 100) return false;
-      var bin = atob(b64);
-      var bytes = new Uint8Array(bin.length);
-      for(var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      VANILLA = JSON.parse(new TextDecoder('utf-8').decode(bytes));
-      TEX_BY_KEY = null;
-      return true;
-    }catch(_){ return false; }
+  function readModelIndex(version){
+    if(!/^1\.\d+(?:\.\d+)?$/.test(version)) return Promise.resolve(null);
+    if(!modelRequests.has(version)){
+      var url = version === '1.20.1' ? 'plugins/block-library/models/1.20.1.json' : 'local/vanilla/blockmodels-' + version + '.json';
+      var request = fetchResourceJSON(url).then(function(data){
+        return data.version === version ? data : null;
+      }).catch(function(){ modelRequests.delete(version); return null; });
+      modelRequests.set(version, request);
+    }
+    return modelRequests.get(version);
   }
-  async function loadVanillaModels(){
-    if(VANILLA) return;   /* 已经解过就不重复解 1.6MB base64（每次导入都会走到这里） */
-    if(decodeInlineModels()) return;
-    try{
-      var res = await call('net.fetch', { url:'plugins/block-library/models/1.20.1.json', maxBytes: 256 * 1024 * 1024 });
-      if(!res || !res.buffer) return;
-      var text = new TextDecoder('utf-8').decode(new Uint8Array(res.buffer));
-      VANILLA = JSON.parse(text);
-      TEX_BY_KEY = null;
-    }catch(_){ VANILLA = null; }
+  async function fetchResourceJSON(url){
+    var res = await call('net.fetch', { url:url, maxBytes: 4 * 1024 * 1024 }, TEXTURE_TIMEOUT);
+    return JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(res.buffer)));
   }
-  function realModelData(name){
-    if(!VANILLA || !VANILLA.states) return null;
-    var mn = VANILLA.states[name];
+  function legacyModelData(name, index, textureById){
+    if(!index || !index.block || !index.states) return null;
+    var mn = index.states[name];
     if(!mn) return null;
     var key = String(mn).split(':').pop().replace(/^(block|item)\//, '');
-    var md = VANILLA.block && VANILLA.block[key];
+    var md = index.block[key];
     if(!md || !md.els || !md.els.length) return null;
-    var idx = texKeyIndex();
     var map = {}, missing = 0, total = 0;
     /* map 的 key 直接用纹理路径（faces 里引用的是 'minecraft:block/xxx'），
        这样面与贴图能对上；同一个路径被多个槽引用也无妨 */
     Object.keys(md.tex || {}).forEach(function(k){
       var p = String(md.tex[k]).split(':').pop();
       total++;
-      if(idx[p]) map[p] = idx[p]; else missing++;
+      if(textureById.has('minecraft:' + p)) map[p] = textureById.get('minecraft:' + p); else missing++;
     });
     if(!Object.keys(map).length) return null;
     /* 关键纹理缺失时仍然用（形状比纹理重要），但整体缺太多就回退模板 */
@@ -424,19 +571,12 @@
         /* 生物群系染色的灰阶叠加层（目前只有 grass_block_side_overlay）：
            渲染器没有群系颜色可乘，原样画会把草方块侧面的绿色条盖成灰的，跳过它。 */
         if(/_overlay$/.test(k)) return;
-        faces[dir] = { slot:k, uv: fc.uv || null };
+        faces[dir] = { slot:k, uv:fc.uv || defaultFaceUV(dir, el.from, el.to), rot:fc.rot || 0 };
       });
       if(Object.keys(faces).length){ item.faces = faces; els.push(item); }
     });
     if(!els.length) return null;
-    /* display.gui：原版给方块在 GUI 里的取景（平移/缩放/旋转）。
-       有就带上、渲染时按它变换；没有（当前 mcmm 数据里全部没有）就由 render3D 用 16³ 网格取景兜底。 */
-    var gui = null;
-    try{
-      var dm = VANILLA.block[key];
-      if(dm && dm.display && dm.display.gui) gui = dm.display.gui;
-    }catch(_){}
-    return { model:'v:' + key, map:map, els:els, gui:gui };
+    return { model:'v:' + key, map:map, els:els, gui:md.display && md.display.gui };
   }
 
   var MODELS = {
@@ -529,11 +669,6 @@
       return shared(name.slice(0, name.length - suffix.length));
     }
     /* ---------- 优先用原版模型数据（数据驱动，形状与游戏一致） ---------- */
-    var real = realModelData(name);
-    /* 玻璃板例外：它是 multipart 方块状态（post + side/noside 四种分片拼出来），
-       而模型数据里一个名字只存了其中一个分片，单独渲染 glass_pane_post 只剩一根立柱。
-       玻璃板继续走下面的模板分支（双十字板），更接近游戏里孤立玻璃板的样子。 */
-    if(real && !/_pane$/.test(name)) return real;
 
     if(S.stage || (CROP_RE.test(name) && main)) return { model:'crop', map:{ crop:S.stage || main } };
     if(CROSS_RE.test(name) && main) return { model:'cross', map:{ cross:main } };
@@ -580,7 +715,59 @@
     down: [[0,0,1],[1,0,1],[1,0,0],[0,0,0]]
   };
   var FACE_ORDER = ['north','south','west','east','up','down'];
+  var FACE_NORMAL = { north:[0,0,-1], south:[0,0,1], west:[-1,0,0], east:[1,0,0], up:[0,1,0], down:[0,-1,0] };
   var YAW = -33, PITCH = 22;
+  function defaultFaceUV(dir, lo, hi){
+    var x = lo[0], y = lo[1], z = lo[2], X = hi[0], Y = hi[1], Z = hi[2];
+    switch(dir){
+      case 'down': return [x, 16-Z, X, 16-z];
+      case 'up': return [x, z, X, Z];
+      case 'north': return [16-X, 16-Y, 16-x, 16-y];
+      case 'south': return [x, 16-Y, X, 16-y];
+      case 'west': return [z, 16-Y, Z, 16-y];
+      case 'east': return [16-Z, 16-Y, 16-z, 16-y];
+    }
+  }
+  function stateRotation(point, model, center){
+    var p = model.x ? rotateElementPoint(point, { origin:[center,center,center], axis:'x', angle:-model.x }) : point;
+    return model.y ? rotateY(p, -model.y, center, center) : p;
+  }
+  function elementFacePoints(el, dir){
+    var inflate = +el.inflate || 0;
+    return BOX_FACES[dir].map(function(vertex){
+      var p = vertex.map(function(v, i){ return v ? el.to[i] + inflate : el.from[i] - inflate; });
+      if(el.rot) p = rotateElementPoint(p, el.rot);
+      if(el.stateModel) p = stateRotation(p, el.stateModel, 8);
+      if(el.offsetY) p = [p[0], p[1] + el.offsetY, p[2]];
+      return p;
+    });
+  }
+  function faceUVs(face, dir, model){
+    var uv = face && face.uv || [0,0,16,16];
+    var rotation = face && face.rot || 0;
+    if(dir && model && model.uvlock && (model.x || model.y)){
+      var n = stateRotation(FACE_NORMAL[dir], model, 0);
+      var target = FACE_ORDER.find(function(d){ return dot3(n, FACE_NORMAL[d]) > 0.999; });
+      var axes = faceAxes(dir), targetAxes = faceAxes(target);
+      var a = stateRotation(axes[0], model, 0), b = stateRotation(axes[1], model, 0);
+      var m = [dot3(a,targetAxes[0]), -dot3(a,targetAxes[1]), -dot3(b,targetAxes[0]), dot3(b,targetAxes[1])].map(Math.round);
+      function uvPoint(u, v){ return [8 + m[0]*(u-8) + m[1]*(v-8), 8 + m[2]*(u-8) + m[3]*(v-8)]; }
+      var p = uvPoint(uv[0], uv[1]), q = uvPoint(uv[2], uv[3]);
+      var mirrorU = Math.sign(uv[2]-uv[0]) !== Math.sign(q[0]-p[0]);
+      var mirrorV = Math.sign(uv[3]-uv[1]) !== Math.sign(q[1]-p[1]);
+      uv = [mirrorU ? q[0] : p[0], mirrorV ? q[1] : p[1], mirrorU ? p[0] : q[0], mirrorV ? p[1] : q[1]];
+      var r = rotation * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+      rotation = -Math.round(Math.atan2(m[2]*c + m[3]*s, m[0]*c + m[1]*s) * 2 / Math.PI) * 90;
+    }
+    var corners = [[uv[0],uv[1]],[uv[2],uv[1]],[uv[2],uv[3]],[uv[0],uv[3]]];
+    var turn = ((rotation / 90) % 4 + 4) % 4;
+    return corners.map(function(_, i){ return corners[(i - turn + 4) % 4]; });
+  }
+  function faceAxes(dir){
+    var f = BOX_FACES[dir];
+    return [f[1].map(function(v, i){ return v - f[0][i]; }), f[3].map(function(v, i){ return v - f[0][i]; })];
+  }
+  function dot3(a, b){ return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
 
   function cross3(a, b){ return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]; }
   function faceBright(pts){
@@ -607,14 +794,16 @@
     var axis = rot.axis || 'y';
     var a = rot.angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
     var x = p[0] - o[0], y = p[1] - o[1], z = p[2] - o[2];
-    if(rot.rescale){
-      var k = 1 / Math.max(1e-3, Math.abs(c));
-      if(axis === 'x') x *= k; else if(axis === 'y') y *= k; else z *= k;
-    }
     var nx = x, ny = y, nz = z;
     if(axis === 'x'){ ny = y * c - z * s; nz = y * s + z * c; }
     else if(axis === 'z'){ nx = x * c - y * s; ny = x * s + y * c; }
     else { nx = x * c + z * s; nz = -x * s + z * c; }
+    if(rot.rescale){
+      var k = 1 / Math.abs(c);
+      if(axis !== 'x') nx *= k;
+      if(axis !== 'y') ny *= k;
+      if(axis !== 'z') nz *= k;
+    }
     return [nx + o[0], ny + o[1], nz + o[2]];
   }
   /* 3x3 矩阵小工具（只给 display.gui 用，避免引入矩阵库） */
@@ -692,6 +881,76 @@
     v = m3apply(m, v);
     return [v[0] + 8 + tr[0] * 16, v[1] + 8 + tr[1] * 16, v[2] + 8 + tr[2] * 16];
   }
+  function animationInfo(mcmeta, width, height){
+    var animation = mcmeta.animation;
+    function positive(n){ return Number.isSafeInteger(n) && n > 0 ? n : 0; }
+    var aw = positive(animation.width), ah = positive(animation.height);
+    var w = aw || (ah ? width : Math.min(width,height));
+    var h = ah || (aw ? height : Math.min(width,height));
+    if(width % w || height % h) return null;
+    var columns = width / w, count = columns * (height / h);
+    var frametime = positive(animation.frametime) || 1;
+    var entries = Array.isArray(animation.frames) && animation.frames.length ? animation.frames : Array.from({ length:count }, function(_, index){ return index; });
+    var sequence = [], duration = 0;
+    entries.forEach(function(entry){
+      var index = typeof entry === 'number' ? entry : entry && entry.index;
+      var time = typeof entry === 'number' ? frametime : positive(entry && entry.time) || frametime;
+      if(!Number.isSafeInteger(index) || index < 0 || index >= count) return;
+      duration += time;
+      sequence.push({ index:index, time:time, end:duration });
+    });
+    if(!sequence.length) return null;
+    return { w:w, h:h, columns:columns, frames:count, sequence:sequence, duration:duration,
+      interpolate:animation.interpolate === true, mcmeta:mcmeta, key:'' };
+  }
+  function animationFrame(info, tick){
+    var position = tick % info.duration;
+    var n = info.sequence.findIndex(function(frame){ return position < frame.end; });
+    var current = info.sequence[n];
+    var next = info.sequence[(n + 1) % info.sequence.length];
+    var blend = info.interpolate && current.index !== next.index ? (position - current.end + current.time) / current.time : 0;
+    return { index:current.index, next:next.index, blend:blend,
+      key:blend ? current.index + ',' + next.index + ',' + blend : String(current.index) };
+  }
+  function framePixels(info, image, index){
+    var x = (index % info.columns) * info.w, y = Math.floor(index / info.columns) * info.h;
+    info.ctx.clearRect(0, 0, info.w, info.h);
+    info.ctx.drawImage(image, x, y, info.w, info.h, 0, 0, info.w, info.h);
+  }
+  function updatePreviewFrames(it, tick){
+    var changed = false;
+    Object.entries(it.animSlots).forEach(function(pair){
+      var slot = pair[0], info = pair[1], frame = animationFrame(info, tick);
+      if(frame.key === info.key) return;
+      info.key = frame.key;
+      var image = it.texImgs[slot];
+      if(frame.blend){
+        framePixels(info, image, frame.next);
+        var next = info.ctx.getImageData(0, 0, info.w, info.h).data;
+        framePixels(info, image, frame.index);
+        var current = info.ctx.getImageData(0, 0, info.w, info.h);
+        for(var i = 0; i < current.data.length; i++){
+          if(i % 4 !== 3) current.data[i] = Math.floor(current.data[i] * (1-frame.blend) + next[i] * frame.blend);
+        }
+        info.ctx.putImageData(current, 0, 0);
+      }else framePixels(info, image, frame.index);
+      info.canvas.__pwTint = null;
+      delete info.canvas.__alpha;
+      delete info.canvas.__pwAlpha;
+      delete info.canvas.__pwClass;
+      Object.entries(info.canvas.__pwGLTex || {}).forEach(function(pair){
+        var tex = pair[1];
+        if(pair[0] !== 'base') tex.image = tintedImage(info.canvas, pair[0].slice(1).split(',').map(Number));
+        tex.needsUpdate = true;
+      });
+      changed = true;
+    });
+    return changed;
+  }
+  function previewImage(it, slot){
+    var animation = it.animSlots[slot];
+    return animation ? animation.canvas : it.texImgs && it.texImgs[slot];
+  }
   function textureAlpha(im){
     if(im.__alpha !== undefined) return im.__alpha;
     var n = 20;
@@ -768,32 +1027,21 @@
       FACE_ORDER.forEach(function(dir){
         var f = el.faces[dir];
         if(!f || !f.slot) return;
-        var tex = it.texImgs && it.texImgs[f.slot];
+        var tex = previewImage(it, f.slot);
         if(!tex) return;
-        /* inflate：原版会把元素整体外扩若干像素（数据里有就尊重它） */
-        var inf = +el.inflate || 0;
-        var x0 = el.from[0] - inf, y0 = el.from[1] - inf, z0 = el.from[2] - inf;
-        var x1 = el.to[0] + inf, y1 = el.to[1] + inf, z1 = el.to[2] + inf;
-        var pts = BOX_FACES[dir].map(function(v){
-          return [x0 + (x1 - x0) * v[0],
-                  y0 + (y1 - y0) * v[1],
-                  z0 + (z1 - z0) * v[2]];
-        });
-        /* 元素自身的旋转（锁链的 45°、拉杆的 45°、墙火把的 22.5°…）以前完全没实现，
-           所以锁链被画成两张零厚度的平面、拉杆永远是竖直的 */
-        if(el.rot) pts = pts.map(function(p){ return rotateElementPoint(p, el.rot); });
-        faces.push({ pts:pts, tex:tex, dbl:faceAlpha(tex) > 0.02, slot:f.slot, uv:f.uv,
-                     tint:faceTint(tintKindOf(f.slot, it), tex) });
+        var pts = elementFacePoints(el, dir);
+        faces.push({ pts:pts, tex:tex, dbl:!el.stateModel && faceAlpha(tex) > 0.02,
+          uvs:faceUVs(f, dir, el.stateModel), shade:el.shade,
+          tint:el.stateModel && !(f.tint >= 0) ? null : faceTint(tintKindOf(f.slot, it), tex) });
       });
     });
     (md.planes || []).forEach(function(pl){
-      var tex = it.texImgs && it.texImgs[pl.slot];
+      var tex = previewImage(it, pl.slot);
       if(!tex) return;
       var pts = pl.points.map(function(p){
         return pl.rotateY ? rotateY(p, pl.rotateY, 8, 8) : p.slice();
       });
-      faces.push({ pts:pts, tex:tex, dbl:true, slot:pl.slot,
-                   tint:faceTint(tintKindOf(pl.slot, it), tex) });
+      faces.push({ pts:pts, tex:tex, dbl:true, uvs:faceUVs(), tint:faceTint(tintKindOf(pl.slot, it), tex) });
     });
     /* display.gui：模型自带 GUI 取景时按它平移/缩放/旋转（数据里有 gui 才走这条路） */
     if(it.gui){
@@ -811,8 +1059,7 @@
       if(anyIm){
         FACE_ORDER.forEach(function(dir){
           var pts = BOX_FACES[dir].map(function(v){ return [v[0] * 16, v[1] * 16, v[2] * 16]; });
-          faces.push({ pts:pts, tex:anyIm, dbl:false, slot:'', uv:null,
-                       tint:faceTint(tintKindOf('', it), anyIm) });
+          faces.push({ pts:pts, tex:anyIm, dbl:false, uvs:faceUVs(), tint:faceTint(tintKindOf('', it), anyIm) });
         });
       }
     }
@@ -862,8 +1109,7 @@
       if(!f.dbl && Z2 <= 1e-4) return;
       var pp = f.pts.map(function(p){ return proj(view(p)); });
       var z = (pp[0][2] + pp[1][2] + pp[2][2] + pp[3][2]) / 4;
-      var a = it.animSlots && it.animSlots[f.slot];
-      list.push({ poly:pp, tex:f.tex, bright:faceBright(f.pts), z:z, dbl:f.dbl, frameH: a ? a.w : 0, uv:f.uv, tint:f.tint });
+      list.push({ poly:pp, tex:f.tex, bright:f.shade === false ? 1 : faceBright(f.pts), z:z, uvs:f.uvs, tint:f.tint });
     });
     list.sort(function(a, b){ return a.z - b.z; });
 
@@ -873,18 +1119,10 @@
       for(var i = 1; i < 4; i++) ctx.lineTo(poly[i][0], poly[i][1]);
       ctx.closePath();
     }
-    function drawTex(poly, img, frameH, uv){
-      var iw = img.naturalWidth || img.width;
-      var ih = frameH || img.naturalHeight || img.height;
-      if(!iw || !ih) return false;
-      /* 原版模型的面可以只取纹理的一块（uv 0..16）；不传就是整张图 */
-      var u0 = 0, v0 = 0, u1 = iw, v1 = ih;
-      if(uv && uv.length === 4){
-        u0 = uv[0] / 16 * iw; v0 = uv[1] / 16 * ih;
-        u1 = uv[2] / 16 * iw; v1 = uv[3] / 16 * ih;
-        if(u1 <= u0 || v1 <= v0){ u0 = 0; v0 = 0; u1 = iw; v1 = ih; }
-      }
-      var s0 = [u0,v0], s1 = [u1,v0], s2 = [u0,v1];
+    function drawTex(poly, img, uvs, brightness){
+      var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+      var coords = uvs.map(function(uv){ return [uv[0] / 16 * iw, uv[1] / 16 * ih]; });
+      var s0 = coords[0], s1 = coords[1], s2 = coords[3];
       var d0 = poly[0], d1 = poly[1], d2 = poly[3];
       var den = (s1[0]-s0[0])*(s2[1]-s0[1]) - (s2[0]-s0[0])*(s1[1]-s0[1]);
       if(Math.abs(den) < 1e-6) return false;
@@ -896,22 +1134,13 @@
       path(poly); ctx.clip();
       ctx.transform(a, b, c, d, d0[0]-a*s0[0]-c*s0[1], d0[1]-b*s0[0]-d*s0[1]);
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(img, -u0, -v0);
+      if(brightness < 1) ctx.filter = 'brightness(' + brightness + ')';
+      ctx.drawImage(img, 0, 0);
       ctx.restore();
       return true;
     }
     list.forEach(function(f){
-      /* tintindex 染色：命中染色的面用乘法混合后的贴图，其余面沿用原图（f.tint 为空即原样） */
-      var ok = drawTex(f.poly, f.tint ? tintedImage(f.tex, f.tint) : f.tex, f.frameH, f.uv);
-      if(!ok){
-        ctx.save(); path(f.poly); ctx.fillStyle = '#6d6d6d'; ctx.fill(); ctx.restore();
-        return;
-      }
-      if(f.bright < 0.999){
-        ctx.save(); path(f.poly);
-        ctx.fillStyle = 'rgba(0,0,0,' + ((1 - f.bright) * 0.5).toFixed(3) + ')';
-        ctx.fill(); ctx.restore();
-      }
+      drawTex(f.poly, f.tint ? tintedImage(f.tex, f.tint) : f.tex, f.uvs, (1 + f.bright) / 2);
     });
     return cv.toDataURL('image/png');
   }
@@ -944,7 +1173,6 @@
      ambient 0.48 + directional 0.62 正好对上上面几个值；hemisphere 只给顶部一点点提亮。
      three r155 之后默认物理光照，环境光/平行光强度要乘 PI 才是 0..1 的亮度口径。 */
   var GL3_LIGHT = { ambient: 0.48, directional: 0.62, hemi: 0.10, dir: [0.200, 0.860, 0.470] };
-  var GL3_DIRN = { north:[0,0,-1], south:[0,0,1], west:[-1,0,0], east:[1,0,0], up:[0,1,0], down:[0,-1,0] };
   var GL3_VEC = null;
 
   function glReady(){
@@ -1023,67 +1251,24 @@
     im.__pwClass = cls;
     return cls;
   }
-  function glMaterial(tex, cls, forceDbl){
+  function glMaterial(tex, cls, doubleSide, shade){
     var T3 = window.THREE;
-    var key = tex.uuid + '|' + cls + (forceDbl ? '|d' : '');
+    var key = tex.uuid + '|' + cls + '|' + doubleSide + '|' + shade;
     var m = GL3.mats.get(key);
     if(m) return m;
-    m = new T3.MeshLambertMaterial({ map: tex });
+    m = shade === false ? new T3.MeshBasicMaterial({ map:tex }) : new T3.MeshLambertMaterial({ map:tex });
     if(cls === 'blend'){ m.transparent = true; m.depthWrite = false; }
     else if(cls === 'cutout'){ m.alphaTest = 0.5; }
-    m.side = (cls === 'opaque' && !forceDbl) ? T3.FrontSide : T3.DoubleSide;
+    m.side = doubleSide ? T3.DoubleSide : T3.FrontSide;
     GL3.mats.set(key, m);
     return m;
   }
 
-  /* 元素旋转：绕 origin 沿 axis 转 angle 度；rescale 时先沿轴按 1/cos 拉回
-     （原版 ModelRotation 的语义，锁链/拉杆/墙火把都靠它把斜置元素铺满一格） */
-  function glRotMatrix(rot){
-    var T3 = window.THREE;
-    var o = rot.origin || [8, 8, 8];
-    var axis = rot.axis || 'y';
-    var ang = +rot.angle || 0;
-    var av = axis === 'x' ? new T3.Vector3(1, 0, 0)
-           : axis === 'z' ? new T3.Vector3(0, 0, 1)
-           : new T3.Vector3(0, 1, 0);
-    var q = new T3.Quaternion().setFromAxisAngle(av, ang * Math.PI / 180);
-    var s = new T3.Vector3(1, 1, 1);
-    if(rot.rescale){
-      var k = 1 / Math.max(1e-3, Math.abs(Math.cos(ang * Math.PI / 180)));
-      if(axis === 'x') s.x = k; else if(axis === 'y') s.y = k; else s.z = k;
-    }
-    return new T3.Matrix4()
-      .compose(new T3.Vector3(o[0], o[1], o[2]), q, s)
-      .multiply(new T3.Matrix4().makeTranslation(-o[0], -o[1], -o[2]));
-  }
   function glPoint(m, p){
     if(!m) return [p[0], p[1], p[2]];
     if(!GL3_VEC) GL3_VEC = new window.THREE.Vector3();
     GL3_VEC.set(p[0], p[1], p[2]).applyMatrix4(m);
     return [GL3_VEC.x, GL3_VEC.y, GL3_VEC.z];
-  }
-  function glDir(m, d){
-    if(!m) return [d[0], d[1], d[2]];
-    var e = m.elements;   /* three 的 Matrix4.elements 是列主序 */
-    return [e[0] * d[0] + e[4] * d[1] + e[8] * d[2],
-            e[1] * d[0] + e[5] * d[1] + e[9] * d[2],
-            e[2] * d[0] + e[6] * d[1] + e[10] * d[2]];
-  }
-  /* Minecraft 的 16 像素 UV → 0..1；动画贴图是竖条，只取第一帧（v 再乘 帧高/整条高） */
-  function glUv(uv, vScale){
-    var u0 = 0, v0 = 0, u1 = 16, v1 = 16;
-    if(uv && uv.length === 4){
-      u0 = +uv[0]; v0 = +uv[1]; u1 = +uv[2]; v1 = +uv[3];
-      if(!(u1 > u0) || !(v1 > v0)){ u0 = 0; v0 = 0; u1 = 16; v1 = 16; }
-    }
-    var s = vScale || 1;
-    return [[u0 / 16, v0 / 16 * s], [u1 / 16, v0 / 16 * s],
-            [u1 / 16, v1 / 16 * s], [u0 / 16, v1 / 16 * s]];
-  }
-  function glFrameScale(im, a){
-    if(!a || !a.w) return 1;
-    var h = im.naturalHeight || im.height;
-    return h ? Math.min(1, a.w / h) : 1;
   }
   /* 一块四边形：4 个顶点 + 4 组 uv + 期望的外法线（用来自动修正三角形绕向） */
   function glQuad(pts, uvs, want){
@@ -1118,7 +1303,6 @@
     var T3 = window.THREE;
     var md = it.modelData || MODELS[it.model] || MODELS.cube_all;
     var texImgs = it.texImgs || {};
-    var animSlots = it.animSlots || {};
     var parts = [];
     var mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
 
@@ -1131,11 +1315,12 @@
         }
       }
     }
-    function push(pts, uvs, want, im, slot, dbl){
+    function push(pts, uvs, want, im, tint, doubleSide, shade){
       bump(pts);
-      var tex = glTexture(im, faceTint(tintKindOf(slot, it), im));
+      var tex = glTexture(im, faceTint(tint, im));
       var cls = glAlphaClass(im);
-      parts.push({ g: glQuad(pts, uvs, want), m: glMaterial(tex, cls, dbl) });
+      var normalized = uvs.map(function(uv){ return [uv[0] / 16, uv[1] / 16]; });
+      parts.push({ g:glQuad(pts, normalized, want), m:glMaterial(tex, cls, doubleSide || (doubleSide == null && cls !== 'opaque'), shade) });
     }
 
     /* display.gui：等价于 2D 版的 applyGuiTransform —— (p-8)*scale → 旋转 → +8+平移 */
@@ -1155,45 +1340,39 @@
     try{
       (md.els || []).forEach(function(el){
         if(!el.from || !el.to || !el.faces) return;
-        var inf = +el.inflate || 0;
-        var lo = [el.from[0] - inf, el.from[1] - inf, el.from[2] - inf];
-        var hi = [el.to[0] + inf, el.to[1] + inf, el.to[2] + inf];
-        var M = null;
-        if(el.rot && el.rot.angle) M = glRotMatrix(el.rot);
-        if(guiM) M = M ? guiM.clone().multiply(M) : guiM;
         FACE_ORDER.forEach(function(dir){
           var f = el.faces[dir];
           if(!f || !f.slot) return;
-          var im = texImgs[f.slot];
+          var im = previewImage(it, f.slot);
           if(!im) return;
-          var pts = BOX_FACES[dir].map(function(v){
-            return glPoint(M, [
-              lo[0] + (hi[0] - lo[0]) * v[0],
-              lo[1] + (hi[1] - lo[1]) * v[1],
-              lo[2] + (hi[2] - lo[2]) * v[2]
-            ]);
-          });
-          push(pts, glUv(f.uv, glFrameScale(im, animSlots[f.slot])), glDir(M, GL3_DIRN[dir]), im, f.slot, false);
+          var pts = elementFacePoints(el, dir);
+          if(guiM) pts = pts.map(function(p){ return glPoint(guiM, p); });
+          var normal = cross3(
+            pts[3].map(function(v,i){ return v - pts[0][i]; }),
+            pts[1].map(function(v,i){ return v - pts[0][i]; })
+          );
+          var tint = el.stateModel && !(f.tint >= 0) ? null : tintKindOf(f.slot, it);
+          push(pts, faceUVs(f, dir, el.stateModel), normal, im, tint, el.stateModel ? false : null, el.shade);
         });
       });
       /* 模板模型的十字/竖片（花草、作物）：4 点一片，永远双面 */
       (md.planes || []).forEach(function(pl){
-        var im = texImgs[pl.slot];
+        var im = previewImage(it, pl.slot);
         if(!im || !pl.points || pl.points.length !== 4) return;
         var pts = pl.points.map(function(p){
           var q = pl.rotateY ? rotateY(p, pl.rotateY, 8, 8) : [p[0], p[1], p[2]];
           return glPoint(guiM, q);
         });
-        push(pts, glUv(null, 1), null, im, pl.slot, true);
+        push(pts, faceUVs(), null, im, tintKindOf(pl.slot, it), true);
       });
       /* 一个面都画不出来（贴图缺失/数据不全）时用第一张贴图铺满一格，与 2D 版一致 */
       if(!parts.length){
         var anyIm = null;
-        for(var fbSlot in texImgs){ if(texImgs[fbSlot]){ anyIm = texImgs[fbSlot]; break; } }
+        for(var fbSlot in texImgs){ if(texImgs[fbSlot]){ anyIm = previewImage(it, fbSlot); break; } }
         if(anyIm){
           FACE_ORDER.forEach(function(dir){
             var pts = BOX_FACES[dir].map(function(v){ return [v[0] * 16, v[1] * 16, v[2] * 16]; });
-            push(pts, glUv(null, 1), GL_DIRN[dir], anyIm, '', false);
+            push(pts, faceUVs(), FACE_NORMAL[dir], anyIm, null, false);
           });
         }
       }
@@ -1259,14 +1438,41 @@
   var items = [];
   var byId = new Map();
   var source = null;
+  var sourceRequest = 0;
   var activeCat = 'all';
   var query = '';
   var selected = new Set();
-  var loading = false;
+  var importing = false;
 
-  var thumbCache = new Map();
-  var thumbQueue = [];
+  var visibleItems = [];
   var thumbRunning = false;
+  var textureWork = Promise.resolve();
+  var animationTimer = 0;
+  var THUMB_BATCH = 16;
+  function scheduleAnimation(){
+    if(animationTimer || !visibleItems.some(function(it){ return it.anim && it.thumb3d; })) return;
+    animationTimer = setTimeout(animateThumbnails, 50);
+  }
+  function animateThumbnails(){
+    animationTimer = 0;
+    var grid = q('#grid'), bounds = grid.getBoundingClientRect(), tick = Math.floor(performance.now() / 50);
+    visibleItems.forEach(function(it){
+      if(!it.anim || !it.thumb3d || it.thumbError) return;
+      var img = grid.querySelector('[data-slot="' + cssEsc(it.id) + '"] .thumb img');
+      if(!img || document.hidden) return;
+      var box = img.getBoundingClientRect();
+      if(box.bottom <= bounds.top || box.top >= bounds.bottom || !box.height) return;
+      if(!updatePreviewFrames(it, tick)) return;
+      try{
+        it.thumb3d = want2D(it) ? render2D(it, 96) : render3D(it, 96);
+        img.src = it.thumb3d;
+      }catch(err){ it.thumbError = err.message || '生成动画缩略图失败'; }
+    });
+    updateRetryThumbs();
+    scheduleAnimation();
+  }
+  var TEXTURE_BATCH = 8;
+  var TEXTURE_TIMEOUT = 10000;
 
   /* ---------- 多模态预览：2D 原版图标 / 3D 方块 ---------- */
   var RENDER_LS = 'pwBlockLib_render2d_v1';
@@ -1274,8 +1480,9 @@
   try{ render2d = localStorage.getItem(RENDER_LS) === '1'; }catch(_){}
 
   function primaryTex(it){
-    var m = it.texImgs || {};
-    return m.all || m.main || m.side || m.top || m.front || m.bottom || m.end || m.cross || m.pane || null;
+    var images = it.texImgs || {};
+    var slot = ['all','main','side','top','front','bottom','end','cross','pane'].find(function(key){ return images[key]; }) || Object.keys(images)[0];
+    return slot ? previewImage(it, slot) : null;
   }
   function render2D(it, size){
     var t = primaryTex(it);
@@ -1285,8 +1492,12 @@
     var g = cv.getContext('2d');
     g.imageSmoothingEnabled = false;
     g.clearRect(0, 0, size, size);
-    var pad = Math.round(size * 0.1), d = size - pad * 2;
-    g.drawImage(t, pad, pad, d, d);
+    var d = size - Math.round(size * 0.1) * 2;
+    var w = t.naturalWidth || t.width, h = t.naturalHeight || t.height;
+    var scale = d / Math.max(w, h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+    g.drawImage(t, Math.floor((size - w) / 2), Math.floor((size - h) / 2), w, h);
     return cv.toDataURL('image/png');
   }
   function want2D(it){ return it.render2d === true || (it.render2d !== false && render2d); }
@@ -1297,49 +1508,65 @@
     b.textContent = render2d ? '2D 图标 ✓' : '2D 图标';
   }
   function refreshThumbs(){
-    items.forEach(function(it){ it.thumb3d = null; });
+    items.forEach(function(it){ it.thumb3d = null; it.thumbError = ''; });
     renderGrid();
     applyRenderBtn();
   }
 
-  function queueThumbs(list){
-    list.forEach(function(it){
-      if(!it.thumb3d && it.texImgs && thumbQueue.indexOf(it) < 0) thumbQueue.push(it);
-    });
-    pumpThumbs();
+  function thumbHTML(it){
+    var error = it.thumbError || (!it.retryTextures && it.textureError);
+    if(it.thumb3d){
+      return '<img src="' + it.thumb3d + '" alt="">' +
+        (it.anim ? '<i class="mark">动</i>' : '') +
+        (error ? '<i class="thumb-warning" title="' + escapeHtml(error) + '">缺图</i>' : '');
+    }
+    if(error) return '<span class="ph failed" title="' + escapeHtml(error) + '">失败</span>';
+    return '<span class="ph" aria-label="正在加载缩略图">…</span>';
   }
-  function pumpThumbs(){
+  function updateRetryThumbs(){
+    q('#retryThumbs').hidden = !visibleItems.some(function(it){ return it.thumbError || (it.textureError && !it.retryTextures); });
+  }
+  async function pumpThumbs(){
     if(thumbRunning) return;
     thumbRunning = true;
-    (function step(){
-      var budget = 0;
-      while(thumbQueue.length && budget < 16){
-        var it = thumbQueue.shift();
-        if(it.thumb3d || !it.texImgs) continue;
-        try{
-          var url = want2D(it) ? render2D(it, 96) : render3D(it, 96);
-          if(url && url.length > 260){
-            it.thumb3d = url;
-            var el = q('#grid [data-slot="' + cssEsc(it.id) + '"]');
-            if(el){
-              var ph = el.querySelector('.ph');
-              if(ph){
-                var im = document.createElement('img');
-                im.src = url;
-                im.alt = '';
-                ph.replaceWith(im);
-              }
-            }
+    try{
+      while(true){
+        var currentPage = visibleItems;
+        var batch = currentPage.filter(function(it){
+          return it.retryTextures || (!it.thumb3d && !it.thumbError && (it.texImgs || !it.textureError));
+        }).slice(0, THUMB_BATCH);
+        if(!batch.length) break;
+        var missing = batch.filter(function(it){ return !it.texImgs || it.retryTextures; });
+        if(missing.length){
+          try{ await ensureTextures(missing, source, currentPage); }
+          catch(err){
+            if(currentPage !== visibleItems) continue;
+            missing.forEach(function(it){
+              it.retryTextures = false;
+              it.textureError = err.message || '读取贴图失败';
+            });
           }
-        }catch(_){}
-        budget++;
+        }
+        if(currentPage !== visibleItems) continue;
+        batch.forEach(function(it){
+          if(it.texImgs && !it.thumb3d && !it.thumbError){
+            try{
+              updatePreviewFrames(it, 0);
+              var url = want2D(it) ? render2D(it, 96) : render3D(it, 96);
+              if(!url || url === 'data:,') throw new Error('未生成缩略图');
+              it.thumb3d = url;
+            }catch(err){ it.thumbError = err.message || '生成缩略图失败'; }
+          }
+          var el = q('#grid [data-slot="' + cssEsc(it.id) + '"] .thumb');
+          if(el) el.innerHTML = thumbHTML(it);
+        });
+        updateRetryThumbs();
+        scheduleAnimation();
+        await new Promise(function(resolve){ setTimeout(resolve, 0); });
       }
-      if(thumbQueue.length){
-        setTimeout(step, 0);
-      }else{
-        thumbRunning = false;
-      }
-    })();
+    }finally{
+      thumbRunning = false;
+    }
   }
   function cssEsc(s){
     return window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, '\\$&');
@@ -1347,6 +1574,7 @@
 
   /* ================= 来源 ================= */
   async function loadLocalVanilla(){
+    var request = ++sourceRequest;
     q('#srcState').textContent = '读取本地原版资源清单…';
     try{
       var res = await call('net.fetch', { url:'local/vanilla/catalog.json', maxBytes: 64 * 1024 * 1024 });
@@ -1354,11 +1582,11 @@
       var data = JSON.parse(text);
       var list = (data.items || []).filter(function(it){ return it && it.category === 'block' && it.path; });
       if(!list.length) throw new Error('清单里没有方块纹理');
-      source = { kind:'local', label:data.source || '', mod:'Minecraft ' + (data.version || '原版') };
-      /* 关键顺序：先把原版模型数据解出来，再建方块。
-         以前是先 applyItems 再 loadVanillaModels，此时 VANILLA 还是 null，
-         realModelData 全部返回 null → 所有方块都掉进模板/立方体兜底（bell 就变成了棕色方块）。 */
-      await loadVanillaModels();
+      if(request !== sourceRequest) return;
+      var nextSource = { kind:'local', mod:'Minecraft ' + (data.version || '原版') };
+      localModelIndex = readModelIndex(data.version);
+      var definitions = await localModelIndex;
+      if(request !== sourceRequest) return;
       applyItems(list.map(function(it){
         return {
           name: String(it.name || '').replace(/\.png$/i, ''),
@@ -1366,52 +1594,109 @@
           w: +it.width || 16, h: +it.height || 16,
           mcmeta: it.mcmeta || null
         };
-      }), source.mod);
+      }), nextSource, definitions);
     }catch(err){
-      q('#srcState').textContent = '没有本地原版资源包：请用下方按钮导入 jar / ZIP';
-      renderEmpty('没有本地原版资源。可以在项目根目录放好 local/vanilla，或导入一个 jar / 资源包 ZIP。');
+      if(request !== sourceRequest) return;
+      q('#srcState').textContent = '读取本地原版资源失败：' + err.message;
+      if(!source) renderEmpty('没有本地原版资源。可以在项目根目录放好 local/vanilla，或导入一个 jar / 资源包 ZIP。');
     }
   }
   async function loadZip(file){
+    var request = ++sourceRequest;
     q('#srcState').textContent = '读取 ' + file.name + '…';
     try{
       var buf = await file.arrayBuffer();
+      if(request !== sourceRequest) return;
       var res = await call('zip.read', { buffer:buf });
+      if(request !== sourceRequest) return;
       var entries = (res && res.entries) || [];
-      var re = /^assets\/([^/]+)\/textures\/block\/(.+)\.png$/i;
-      var seen = new Set(), list = [];
+      var list = [], jsonEntries = new Map(), seen = new Set();
       entries.forEach(function(e){
-        var m = re.exec(e.name);
-        if(!m) return;
-        var ns = m[1].toLowerCase(), name = m[2].replace(/\//g, '_');
-        var id = ns + ':' + name;
-        if(seen.has(id)) return;
-        seen.add(id);
-        list.push({ name:name, path:e.name, ns:ns, w:16, h:16, mcmeta:null });
+        var m = ASSET_PATH.exec(e.name);
+        if(!m || seen.has(e.name) || m[3].split('/').some(function(s){ return !s || s === '.' || s === '..'; })) return;
+        seen.add(e.name);
+        if(m[2] === 'textures/block/' && m[4] === 'png') list.push({ name:m[3], path:e.name, ns:m[1] });
+        else if(e.size <= 1024 * 1024 && (m[2] === 'textures/block/' ? m[4] === 'png.mcmeta' : m[4] === 'json')) jsonEntries.set(e.name, m);
       });
       if(!list.length) throw new Error('这个包里没有 textures/block 下的 PNG');
-      source = { kind:'zip', label:file.name, archiveId:res.archiveId, mod:file.name };
-      /* 导入的包同样用原版模型数据定形状（贴图用包里的），否则自定义包全是立方体 */
-      await loadVanillaModels();
-      applyItems(list, file.name);
+      var states = Object.create(null), models = Object.create(null), metadata = new Map();
+      var names = Array.from(jsonEntries.keys());
+      for(var i = 0; i < names.length; i += 500){
+        var json = await call('zip.textBatch', { archiveId:res.archiveId, names:names.slice(i,i+500) }, TEXTURE_TIMEOUT);
+        if(request !== sourceRequest) return;
+        Object.entries(json).forEach(function(pair){
+          var m = jsonEntries.get(pair[0]);
+          try{
+            var value = JSON.parse(pair[1]);
+            if(m[2] === 'blockstates/' && value && (value.variants || Array.isArray(value.multipart))) states[m[1] + ':' + m[3]] = value;
+            else if(m[2] === 'models/block/' && value && typeof value === 'object') models[m[1] + ':block/' + m[3]] = value;
+            else if(m[2] === 'textures/block/' && value && value.animation) metadata.set(pair[0].slice(0,-7), value);
+          }catch(_){}
+        });
+      }
+      list.forEach(function(texture){ texture.mcmeta = metadata.get(texture.path) || null; });
+      var localIndex = localModelIndex && await localModelIndex;
+      if(request !== sourceRequest) return;
+      var base = localIndex && localIndex.format === 'java-block-assets@1' ? localIndex : null;
+      var definitions = Object.keys(states).length || Object.keys(models).length || base ? {
+        format:'java-block-assets@1',
+        states:Object.assign(Object.create(null), base && base.states, states),
+        models:Object.assign(Object.create(null), base && base.models, models)
+      } : localIndex;
+      var nextSource = { kind:'zip', archiveId:res.archiveId, mod:file.name };
+      applyItems(list, nextSource, definitions);
     }catch(err){
+      if(request !== sourceRequest) return;
       q('#srcState').textContent = '读取失败：' + err.message;
       toast('读取失败：' + err.message);
     }
   }
 
   /* 纹理列表 → 3D 方块列表 */
-  function applyItems(textures, label){
-    /* 贴图索引必须用"这一批即将建立的贴图"来建。
-       以前 texKeyIndex() 是懒建 + 永久缓存，而 buildModel→realModelData 又发生在 items 赋值之前，
-       首次载入时 items 还是空数组 → 索引被缓存成空表 → realModelData 永远返回 null，
-       于是所有方块都没用上原版模型数据（bell 只能落回 cube_bottom_top = 棕色方块）。 */
-    var batchIdx = Object.create(null);
+  function applyItems(textures, nextSource, definitions){
+    var textureById = new Map(), pathMeta = new Map();
     textures.forEach(function(t){
-      var m = /textures\/(.+?)\.png$/i.exec(t.path || '');
-      if(m && !batchIdx[m[1]]) batchIdx[m[1]] = t.path;
+      var m = ASSET_PATH.exec(t.path);
+      if(m){
+        textureById.set(m[1] + ':block/' + m[3], t.path);
+        pathMeta.set(t.path, t);
+      }
     });
-    TEX_BY_KEY = batchIdx;
+    var compiled = new Map(), usedTextures = new Set(), cache = new Map();
+    if(definitions && definitions.format === 'java-block-assets@1'){
+      Object.entries(definitions.states).forEach(function(pair){
+        var id = pair[0], definition = pair[1];
+        var built = compileParts(stateParts(definition), definitions, textureById, cache);
+        if(built){
+          compiled.set(id, built);
+          Object.values(built.map).forEach(function(path){ usedTextures.add(path); });
+        }
+        Object.entries(definition.variants || {}).forEach(function(entry){
+          var variant = stableModel(entry[1]);
+          var modelId = variant && resourceId(variant.model);
+          if(!modelId || !textureById.has(modelId)) return;
+          var alias = modelId.replace(':block/', ':');
+          if(Object.hasOwn(definitions.states, alias) || compiled.has(alias)) return;
+          var model = compileParts([{ model:variant, y:0 }], definitions, textureById, cache);
+          if(model && model.map[modelId]) compiled.set(alias, model);
+        });
+        if(!Array.isArray(definition.multipart)) return;
+        definition.multipart.forEach(function(part){
+          if(!part) return;
+          (Array.isArray(part.apply) ? part.apply : [part.apply]).forEach(function(model){
+            if(!model || !model.model) return;
+            var data = resolveResourceModel(resourceId(model.model), definitions.models, cache, new Set());
+            if(!data || !data.elements) return;
+            data.elements.forEach(function(el){
+              Object.values(el.faces || {}).forEach(function(face){
+                var path = textureById.get(resolvedTexture(face.texture, data.textures));
+                if(path) usedTextures.add(path);
+              });
+            });
+          });
+        });
+      });
+    }
     var groups = new Map();
     textures.forEach(function(t){
       var sp = splitTexture(t.name);
@@ -1430,33 +1715,29 @@
     var out = [];
     /* 这些是贴图零件（破坏进度、覆盖层、红石线、叶尖等），不是独立方块 */
     var SKIP_RE = /^(destroy_stage_\d+|debug2?|[a-z_]*_overlay|redstone_dust_line\d+|redstone_dust_dot|redstone_dust_cross|bamboo_singleleaf|big_dripleaf_tip|pink_petals_stem|.*_side_overlay)$/;
+    compiled.forEach(function(built, id){
+      var colon = id.indexOf(':');
+      addItem({ id:id, ns:id.slice(0,colon), base:id.slice(colon+1) }, built);
+    });
     groups.forEach(function(g){
-      if(SKIP_RE.test(g.base)) return;
-      var built = buildModel(g, function(baseName){
+      if(SKIP_RE.test(g.base) || compiled.has(g.id) || Object.values(g.slots).every(function(path){ return usedTextures.has(path); })) return;
+      var legacy = g.ns === 'minecraft' && definitions && !definitions.format && legacyModelData(g.base, definitions, textureById);
+      addItem(g, legacy || buildModel(g, function(baseName){
         var gg = byBase[g.ns + '|' + baseName];
         if(!gg) return null;
         return gg.slots.all || gg.slots.main || gg.slots.side || gg.slots.top || null;
+      }));
+    });
+    function addItem(g, built){
+      var map = Object.create(null), metadata = Object.create(null);
+      Object.entries(built.map).forEach(function(pair){
+        var slot = pair[0], path = pair[1];
+        if(!path) return;
+        map[slot] = path;
+        var meta = pathMeta.get(path);
+        if(meta && meta.mcmeta && meta.mcmeta.animation) metadata[slot] = meta.mcmeta;
       });
-      var map = {};
-      Object.keys(built.map).forEach(function(k){ if(built.map[k]) map[k] = built.map[k]; });
       if(!Object.keys(map).length) return;
-      var pathMeta = {};
-      Object.keys(g.meta).forEach(function(k){ if(g.meta[k] && g.meta[k].path) pathMeta[g.meta[k].path] = g.meta[k]; });
-      var animSlots = {};
-      Object.keys(map).forEach(function(slot){
-        var m = pathMeta[map[slot]];
-        if(!m || !m.mcmeta || !m.mcmeta.animation) return;
-        var w = +m.w || 16, h = +m.h || 16;
-        if(w <= 0 || h <= w || h % w !== 0) return;
-        animSlots[slot] = {
-          w: w, frames: Math.max(1, Math.round(h / w)),
-          frametime: Math.max(1, +(m.mcmeta.animation.frametime) || 1),
-          mcmeta: m.mcmeta
-        };
-      });
-      var firstAnimSlot = Object.keys(animSlots)[0] || null;
-      var frames = firstAnimSlot ? animSlots[firstAnimSlot].frames : 1;
-      var useAnim = !!firstAnimSlot;
       out.push({
         id: g.id,
         name: g.base,
@@ -1470,32 +1751,36 @@
         map: map,
         texPaths: Object.keys(map).map(function(k){ return map[k]; }).filter(function(v, i, a){ return a.indexOf(v) === i; }),
         texImgs: null,
-        anim: useAnim && frames > 1,
-        frames: frames,
-        animSlots: animSlots,
-        animSlot: firstAnimSlot,
-        mcmeta: useAnim ? animSlots[firstAnimSlot].mcmeta : null,
-        animPath: firstAnimSlot ? map[firstAnimSlot] : null,
+        texData: {},
+        textureError: '',
+        thumbError: '',
+        retryTextures: false,
+        metadata: metadata,
+        anim: false,
+        frames: 1,
+        animSlots: Object.create(null),
         thumb3d: null
       });
-    });
+    }
     out.sort(function(a, b){ return a.name < b.name ? -1 : a.name > b.name ? 1 : 0; });
+    source = nextSource;
     items = out;
     byId = new Map(out.map(function(it){ return [it.id, it]; }));
     selected.clear();
-    thumbCache.clear();
-    thumbQueue.length = 0;
-    q('#srcState').textContent = label + ' · ' + out.length + ' 个方块';
+    pageNo = 0;
+    hideTip();
+    q('#srcState').textContent = source.mod + ' · ' + out.length + ' 个方块';
     q('#totalState').textContent = '已载入 ' + out.length + ' 个方块';
     renderCats();
     renderGrid();
     renderSel();
-    loadAll();
   }
   function renderEmpty(msg){
+    visibleItems = [];
     q('#grid').innerHTML = '<div class="empty">' + escapeHtml(msg) + '</div>';
     q('#gridCount').textContent = '0';
     q('#totalState').textContent = '未载入方块';
+    updateRetryThumbs();
   }
 
   /* ================= 纹理 / 渲染数据 ================= */
@@ -1558,93 +1843,126 @@
     var list = filtered();
     q('#gridCount').textContent = list.length;
     if(!list.length){
+      visibleItems = [];
       q('#grid').innerHTML = '<div class="empty">没有匹配的方块。</div>';
       var pb0 = q('#blockPager');
       if(pb0) pb0.style.display = 'none';
+      updateRetryThumbs();
       return;
     }
     var pages = Math.max(1, Math.ceil(list.length / pageSize));
     if(pageNo >= pages) pageNo = pages - 1;
     if(pageNo < 0) pageNo = 0;
     var start = pageNo * pageSize;
-    var slice = list.slice(start, start + pageSize);
+    var pageItems = list.slice(start, start + pageSize);
+    if(pageItems.length !== visibleItems.length || pageItems.some(function(it, i){ return it !== visibleItems[i]; })){
+      visibleItems = pageItems;
+    }
     renderPager(list.length, pages);
     var html = '';
-    for(var i = 0; i < slice.length; i++){
-      var it = slice[i];
+    for(var i = 0; i < visibleItems.length; i++){
+      var it = visibleItems[i];
       var on = selected.has(it.id);
-      html += '<button type="button" class="slot' + (on ? ' on' : '') + '" data-slot="' + escapeHtml(it.id) + '">' +
-        (it.thumb3d ? '<img src="' + it.thumb3d + '" alt="">' : '<span class="ph">…</span>') +
+      html += '<button type="button" class="slot' + (on ? ' on' : '') + '" data-slot="' + escapeHtml(it.id) +
+        '" aria-label="' + escapeHtml(it.id) + '" aria-pressed="' + on + '">' +
+        '<span class="thumb">' + thumbHTML(it) + '</span>' +
         '<i class="pick">' + (on ? '✓' : '') + '</i>' +
-        (it.anim ? '<i class="mark">动</i>' : '') +
       '</button>';
     }
     q('#grid').innerHTML = html;
-    queueThumbs(slice);
+    updateRetryThumbs();
+    pumpThumbs();
   }
 
-  async function ensureTextures(list){
-    if(!source) return;
-    var want = [];
-    var wantSet = new Set();
-    list.forEach(function(it){
-      if(it.texImgs) return;
-      it.texPaths.forEach(function(p){ if(p && !wantSet.has(p)){ wantSet.add(p); want.push(p); } });
+  function ensureTextures(list, currentSource, currentPage){
+    // 宿主在批次内部并发读取，预览和导入共用一个入口限制同时发出的请求。
+    function isStale(){ return currentSource !== source || (currentPage && currentPage !== visibleItems); }
+    var work = textureWork.then(function(){
+      if(!isStale()) return readTextures(list, currentSource, isStale);
     });
-    if(!want.length) return;
-    var chunkSize = source.kind === 'local' ? 300 : 220;
-    var map = {};
-    for(var i = 0; i < want.length; i += chunkSize){
-      var chunk = want.slice(i, i + chunkSize);
+    textureWork = work.catch(function(){});
+    return work;
+  }
+  async function readTextures(list, currentSource, isStale){
+    var paths = new Set();
+    var refreshPaths = new Set();
+    list.forEach(function(it){
+      Object.keys(it.map).forEach(function(slot){
+        if(it.texData[slot]) return;
+        var path = it.map[slot];
+        paths.add(path);
+        if(it.textureError) refreshPaths.add(path);
+      });
+    });
+    var want = Array.from(paths);
+    var loaded = new Map();
+    var errors = new Map();
+    var requestError = '';
+    for(var i = 0; i < want.length; i += TEXTURE_BATCH){
+      if(isStale()) return;
+      var chunk = want.slice(i, i + TEXTURE_BATCH);
+      var dataByPath;
       try{
-        if(source.kind === 'local'){
-          var res = await call('assets.fetchTextures', { paths: chunk });
-          Object.assign(map, (res && res.textures) || {});
+        if(currentSource.kind === 'local'){
+          var res = await call('assets.fetchTextures', {
+            paths:chunk, refresh:chunk.some(function(path){ return refreshPaths.has(path); })
+          }, TEXTURE_TIMEOUT);
+          dataByPath = res && res.textures;
         }else{
-          var got = await call('zip.dataURLs', { archiveId:source.archiveId, names: chunk });
-          Object.assign(map, got || {});
+          dataByPath = await call('zip.dataURLs', { archiveId:currentSource.archiveId, names:chunk }, TEXTURE_TIMEOUT);
         }
       }catch(err){
-        toast('纹理读取失败：' + err.message);
+        requestError = err.message || '读取贴图失败';
         break;
       }
+      if(isStale()) return;
+      await Promise.all(chunk.map(async function(path){
+        var data = dataByPath && dataByPath[path];
+        if(!data){ errors.set(path, '找不到贴图文件'); return; }
+        try{ loaded.set(path, { data:data, image:await imageOf(data) }); }
+        catch(_){ errors.set(path, '贴图无法解码'); }
+      }));
     }
-    for(var n = 0; n < list.length; n++){
-      var it = list[n];
-      if(it.texImgs) continue;
-      var imgs = {}, any = false;
-      for(var slot in it.map){
+    if(isStale()) return;
+    list.forEach(function(it){
+      var failures = [];
+      Object.keys(it.map).forEach(function(slot){
+        if(it.texData[slot]) return;
         var path = it.map[slot];
-        var data = map[path];
-        if(!data) continue;
-        try{ imgs[slot] = await imageOf(data); any = true; }catch(_){}
-      }
-      it.texData = {};
-      for(var s2 in it.map){ if(map[it.map[s2]]) it.texData[s2] = map[it.map[s2]]; }
-      it.texImgs = any ? imgs : null;
-    }
-  }
-  async function loadAll(){
-    if(loading) return;
-    loading = true;
-    try{
-      var i = 0;
-      while(i < items.length){
-        var slice = items.slice(i, i + 90);
-        await ensureTextures(slice);
-        queueThumbs(slice);
-        i += 90;
-        await new Promise(function(r){ setTimeout(r, 0); });
-      }
-    }finally{
-      loading = false;
-    }
+        var texture = loaded.get(path);
+        if(!texture){
+          failures.push((errors.get(path) || requestError) + '：' + path);
+          return;
+        }
+        if(!it.texImgs) it.texImgs = {};
+        it.texImgs[slot] = texture.image;
+        it.texData[slot] = texture.data;
+        if(it.metadata[slot]){
+          var info = animationInfo(it.metadata[slot], texture.image.naturalWidth, texture.image.naturalHeight);
+          if(info){
+            info.canvas = document.createElement('canvas');
+            info.canvas.width = info.w;
+            info.canvas.height = info.h;
+            info.ctx = info.canvas.getContext('2d', { willReadFrequently:info.interpolate });
+            it.animSlots[slot] = info;
+            if(info.sequence.some(function(frame){ return frame.index !== info.sequence[0].index; })){
+              if(!it.anim){ it.animSlot = slot; it.frames = info.frames; it.mcmeta = info.mcmeta; }
+              it.anim = true;
+            }
+          }
+        }
+        it.thumb3d = null;
+        it.thumbError = '';
+      });
+      it.textureError = Array.from(new Set(failures)).join('；');
+      it.retryTextures = false;
+    });
   }
 
   /* ================= 选中 ================= */
   function renderSel(){
     q('#selState').textContent = '已选 ' + selected.size;
-    q('#importBtn').disabled = !selected.size;
+    q('#importBtn').disabled = importing || !selected.size;
   }
   function toggleSlot(id){
     if(selected.has(id)) selected.delete(id); else selected.add(id);
@@ -1652,6 +1970,7 @@
     if(el){
       var on = selected.has(id);
       el.classList.toggle('on', on);
+      el.setAttribute('aria-pressed', String(on));
       var pick = el.querySelector('.pick');
       if(pick) pick.textContent = on ? '✓' : '';
     }
@@ -1659,40 +1978,110 @@
   }
 
   /* ================= 导入 ================= */
+  function customBlock(it, materialSlots){
+    if(!it.modelData || !it.modelData.els.length) return null;
+    var elements = it.modelData.els.map(function(el){
+      var state = el.stateModel || {};
+      function turn(point){
+        return stateRotation(point, state, 8).map(function(value, axis){
+          var rounded = Math.round(value * 1e8) / 1e8;
+          return rounded + (axis === 1 ? el.offsetY || 0 : 0);
+        });
+      }
+      var corners = [turn(el.from), turn(el.to)];
+      var out = {
+        from:corners[0].map(function(v,i){ return Math.min(v,corners[1][i]); }),
+        to:corners[0].map(function(v,i){ return Math.max(v,corners[1][i]); }),
+        faces:{}
+      };
+      if(el.shade === false) out.shade = false;
+      if(el.rot){
+        var axis = ['x','y','z'].indexOf(el.rot.axis);
+        var unit = [0,0,0];
+        unit[axis] = 1;
+        var direction = stateRotation(unit, state, 0).map(Math.round);
+        var index = direction.findIndex(function(value){ return value !== 0; });
+        out.rotation = { origin:turn(el.rot.origin), axis:['x','y','z'][index], angle:el.rot.angle * direction[index] };
+        if(el.rot.rescale) out.rotation.rescale = true;
+      }
+      Object.entries(el.faces).forEach(function(pair){
+        var dir = pair[0], face = pair[1];
+        var slot = materialSlots.get(face.slot);
+        if(!slot) return;
+        var normal = stateRotation(FACE_NORMAL[dir], state, 0);
+        var target = FACE_ORDER.find(function(candidate){ return dot3(normal, FACE_NORMAL[candidate]) > 0.999; });
+        var uvs = faceUVs(face, dir, state), reordered = [];
+        BOX_FACES[dir].forEach(function(vertex,i){
+          var rotated = stateRotation(vertex, state, 0.5);
+          var index = BOX_FACES[target].findIndex(function(corner){
+            return corner.every(function(value,axis){ return Math.round(rotated[axis]) === value; });
+          });
+          reordered[index] = uvs[i];
+        });
+        var rotate = reordered[0][1] !== reordered[1][1] || reordered[0][0] !== reordered[3][0];
+        var first = reordered[rotate ? 1 : 0], opposite = reordered[rotate ? 3 : 2];
+        var material = { texture:'#' + slot, uv:[first[0],first[1],opposite[0],opposite[1]] };
+        if(rotate) material.rotation = 90;
+        if(Number.isInteger(face.tint)) material.tintindex = face.tint;
+        out.faces[target] = material;
+      });
+      return out;
+    }).filter(function(el){ return Object.keys(el.faces).length; });
+    if(!elements.length) return null;
+    var references = {};
+    materialSlots.forEach(function(slot, resource){
+      references[slot] = resource.includes(':') ? resource : 'minecraft:' + resource;
+    });
+    return { name:it.name, elements:elements, textures:references };
+  }
   async function importSelected(){
+    if(importing) return;
     var picked = items.filter(function(it){ return selected.has(it.id); });
     if(!picked.length){ toast('先勾选要导入的方块'); return; }
     if(picked.length > 150){ toast('一次最多导入 150 个方块，请分批'); return; }
+    var currentSource = source;
     var btn = q('#importBtn');
-    btn.disabled = true; btn.textContent = '导入中…';
+    importing = true;
+    renderSel();
+    btn.textContent = '导入中…';
     try{
-      await ensureTextures(picked);
-      queueThumbs(picked);
+      await ensureTextures(picked, currentSource);
+      if(currentSource !== source) return;
+      renderGrid();
       var wsName = (q('#wsName').value || '').trim() || '原版方块';
       var catName = (q('#catName').value || '').trim() || '方块';
       var cards = [], skipped = 0;
       for(var i = 0; i < picked.length; i++){
         var it = picked[i];
         if(!it.texImgs){ skipped++; continue; }
-        var tex = {};
+        var tex = {}, materialSlots = new Map();
         Object.keys(it.map).forEach(function(slot){
-          if(it.texData && it.texData[slot]) tex[slot] = it.texData[slot];
+          if(!it.texData[slot]) return;
+          var key = it.modelData ? texName(slot).replace(/[^a-z0-9_]/g, '_') : slot;
+          var target = key;
+          for(var suffix = 2; Object.hasOwn(tex, target); suffix++) target = key + '_' + suffix;
+          materialSlots.set(slot, target);
+          tex[target] = it.texData[slot];
         });
         if(!Object.keys(tex).length){ skipped++; continue; }
         var thumb = null;
-        try{ thumb = render3D(it, 128); }catch(_){}
+        try{ updatePreviewFrames(it, 0); thumb = render3D(it, 128); }catch(_){}
+        var custom = customBlock(it, materialSlots);
         var card = {
           name: it.name,
           meta: 'Minecraft · ' + catLabel(it.cat) + ' · 3D 方块 · ' + it.model,
           badge: 'MC',
           type: 'item',
-          block: { model: it.model, custom: null, textures: tex }
+          block: { model:custom ? 'custom' : it.model, custom:custom, textures:tex }
         };
         if(thumb) card.thumb = thumb;
         var animSlotKeys = Object.keys(it.animSlots || {});
         if(animSlotKeys.length){
           var mcmeta = {};
-          animSlotKeys.forEach(function(slot){ mcmeta[slot] = it.animSlots[slot].mcmeta.animation; });
+          animSlotKeys.forEach(function(slot){
+            var target = materialSlots.get(slot);
+            if(target) mcmeta[target] = it.animSlots[slot].mcmeta.animation;
+          });
           card.block.mcmeta = mcmeta;
         }
         if(it.anim && it.texData && it.animSlot){
@@ -1700,14 +2089,14 @@
           if(strip){
             card.full = strip;
             card.anim = true;
-            card.texSize = { w: it.animSlots[it.animSlot].w, h: it.animSlots[it.animSlot].w, frames: it.frames };
+            card.texSize = { w:it.animSlots[it.animSlot].w, h:it.animSlots[it.animSlot].h, frames:it.frames };
             card.mcmeta = it.mcmeta || null;
             card.meta += ' · 动画 ' + it.frames + ' 帧';
           }
         }
         cards.push(card);
       }
-      if(!cards.length) throw new Error('选中的方块没有读到纹理');
+      if(!cards.length) throw new Error('选中的方块没有读到贴图，可先重试缩略图');
       var res = await call('library.addCards', {
         workspaceName: wsName,
         categoryName: catName,
@@ -1716,15 +2105,18 @@
       q('#importHint').textContent = '已导入 ' + res.added + ' 个 3D 方块到「' + wsName + ' / ' + catName + '」' +
         (skipped ? '，' + skipped + ' 个缺少纹理被跳过' : '') + '。';
       toast('已导入 ' + res.added + ' 个 3D 方块');
-      selected.clear();
-      renderGrid();
-      renderSel();
+      if(currentSource === source){
+        picked.forEach(function(it){ selected.delete(it.id); });
+        renderGrid();
+      }
     }catch(err){
       toast('导入失败：' + err.message);
       q('#importHint').textContent = '导入失败：' + err.message;
+    }finally{
+      importing = false;
+      btn.textContent = '导入选中';
+      renderSel();
     }
-    btn.disabled = !selected.size;
-    btn.textContent = '导入选中';
   }
 
   /* ================= 提示框 ================= */
@@ -1732,11 +2124,13 @@
   function showTip(it, x, y){
     if(!tipEl) tipEl = q('#tip');
     var slots = Object.keys(it.map).map(function(k){ return k; }).join(' / ');
+    var error = it.thumbError || it.textureError;
     tipEl.innerHTML = '<b>' + escapeHtml(cnName(it.name)) + '</b>' +
       '<span class="tid">' + escapeHtml(it.id) + '</span>' +
       '<span class="tmeta">' + escapeHtml(catLabel(it.cat)) + ' · ' + escapeHtml(it.model) +
       ' · 槽位 ' + escapeHtml(slots) + (it.anim ? ' · 动画 ' + it.frames + ' 帧' : '') + '</span>' +
-      '<span class="tmod">' + escapeHtml(source ? source.mod : '') + '</span>';
+      '<span class="tmod">' + escapeHtml(source ? source.mod : '') + '</span>' +
+      (error ? '<span class="tmeta">' + escapeHtml(error) + '</span>' : '');
     tipEl.classList.add('on');
     var r = tipEl.getBoundingClientRect();
     tipEl.style.left = Math.min(window.innerWidth - r.width - 8, x + 14) + 'px';
@@ -1792,6 +2186,13 @@
     if(it) showTip(it, e.clientX, e.clientY);
   });
   q('#grid').addEventListener('mouseleave', hideTip);
+  q('#retryThumbs').addEventListener('click', function(){
+    visibleItems.forEach(function(it){
+      if(it.textureError) it.retryTextures = true;
+      it.thumbError = '';
+    });
+    renderGrid();
+  });
   q('#btnRender2D').addEventListener('click', function(){
     render2d = !render2d;
     try{ localStorage.setItem(RENDER_LS, render2d ? '1' : '0'); }catch(_){}

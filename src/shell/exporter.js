@@ -53,8 +53,7 @@ const PWPack = (() => {
     }).filter(Boolean).join('/');
     if(!path) return;
     let p = path, i = 2;
-    const lower = path.toLowerCase();
-    while(used.has(lower)){
+    while(used.has(p)){
       const dot = path.lastIndexOf('.');
       p = dot > 0 ? path.slice(0, dot) + '_' + i + path.slice(dot) : path + '_' + i;
       i++;
@@ -62,6 +61,7 @@ const PWPack = (() => {
     }
     used.add(p.toLowerCase());
     files.push({name:p, data});
+    return p;
   }
 
   function sourcePath(c, ns, fallbackCat){
@@ -201,26 +201,34 @@ const PWPack = (() => {
         const textures = (c.block && c.block.textures) || {};
         const keys = Object.keys(textures).filter(k => textures[k] && k !== 'particle');
         const base = sourcePath(c, ns, 'block') + name;
-        if(keys.length === 1 && (keys[0] === 'all' || keys[0] === 'texture')){
-          const p = base + '.png';
-          addFile(files, p, PWArchive.dataURLBytes(textures[keys[0]]), used);
-          pngCount++; report.push({name:c.name, paths:[p]});
-        } else if(keys.length){
-          const paths = [];
-          keys.forEach(k => {
-            const p = base + '_' + PWArchive.slug(k, 'face') + '.png';
-            addFile(files, p, PWArchive.dataURLBytes(textures[k]), used);
-            pngCount++; paths.push(p);
-          });
-          report.push({name:c.name, paths});
+        const paths = [];
+        const textureRefs = Object.create(null);
+        for(const key of keys){
+          const single = keys.length === 1 && (key === 'all' || key === 'texture');
+          const path = addFile(files, base + (single ? '' : '_' + PWArchive.slug(key, 'face')) + '.png', PWArchive.dataURLBytes(textures[key]), used);
+          const ref = /^assets\/([^/]+)\/textures\/(.+)\.png$/.exec(path);
+          if(ref) textureRefs[key] = ref[1] + ':' + ref[2];
+          const texture = blockMaterialCard(c.block, key);
+          let meta = cardTextureMcmeta(texture);
+          if(!meta && texture.anim){
+            const image = new Image();
+            image.src = textures[key];
+            try{
+              await image.decode();
+              if(cardTextureFrameSize(texture, image.naturalWidth, image.naturalHeight).frames > 1) meta = {animation:{frametime:1}};
+            }catch(_){}
+          }
+          if(meta) addFile(files, path + '.mcmeta', JSON.stringify(meta, null, 2), used);
+          pngCount++; paths.push(path);
         }
+        if(paths.length) report.push({name:c.name, paths});
         /* 自定义模型（block.custom）：模型与 blockstate 一并导出。
            只导贴图的话，进游戏形状还是原版方块 —— 这是 custom 之前的空钩子所在。 */
         const custom = c.block && c.block.custom;
         if(custom && Array.isArray(custom.elements) && custom.elements.length){
           const model = { credit: 'Clastar Studio' };
           if(custom.parent) model.parent = String(custom.parent);
-          model.textures = Object.assign({}, custom.textures || {});
+          model.textures = {...custom.textures, ...textureRefs};
           if(!model.parent) model.elements = custom.elements;
           const modelPath = 'assets/' + ns + '/models/block/' + name + '.json';
           addFile(files, modelPath, PWArchive.strBytes(JSON.stringify(model, null, 2)), used);
@@ -240,10 +248,8 @@ const PWPack = (() => {
       if(c.ctex && c.ctex.path && !c.packPath) path = sourcePath(c, ns, cat) + name + '.png';
       addFile(files, path, PWArchive.dataURLBytes(img), used);
       pngCount++;
-      if(c.anim || c.mcmeta){
-        const meta = (c.mcmeta && typeof c.mcmeta === 'object') ? c.mcmeta : {animation:{frametime:1}};
-        addFile(files, path + '.mcmeta', JSON.stringify(meta, null, 2), used);
-      }
+      const meta = cardTextureMcmeta(c) || (c.anim ? {animation:{frametime:1}} : null);
+      if(meta) addFile(files, path + '.mcmeta', JSON.stringify(meta, null, 2), used);
       report.push({name:c.name, paths:[path]});
     }
 
@@ -260,32 +266,30 @@ const PWPack = (() => {
     if(iconCard){
       try{
         let src = imageOf(iconCard);
+        let texture = iconCard;
         if(!src && iconCard.armor){
           const t = iconCard.armor.textures || {};
           src = t.layer1 || t.body || t.layer2;
         }
         if(!src && iconCard.block){
           const t = iconCard.block.textures || {};
-          src = t.all || Object.values(t)[0];
+          const slot = t.all ? 'all' : Object.keys(t)[0];
+          src = t[slot];
+          texture = blockMaterialCard(iconCard.block, slot);
         }
         if(!src && iconCard.composite) src = (iconCard.composite.sources || [])[0];
         if(src){
-          const icon = await new Promise((resolve, reject) => {
-            const im = new Image();
-            im.onload = () => {
-              const cv = document.createElement('canvas');
-              cv.width = cv.height = 128;
-              const g = cv.getContext('2d');
-              g.imageSmoothingEnabled = false;
-              g.fillStyle = '#2b2b2b'; g.fillRect(0, 0, 128, 128);
-              const s = Math.min(116 / im.naturalWidth, 116 / im.naturalHeight);
-              const w = Math.max(1, Math.round(im.naturalWidth * s)), h = Math.max(1, Math.round(im.naturalHeight * s));
-              g.drawImage(im, (128 - w) / 2, (128 - h) / 2, w, h);
-              resolve(cv);
-            };
-            im.onerror = reject;
-            im.src = src;
-          });
+          const image = await texturePoster(src, texture);
+          const width = image.naturalWidth || image.width;
+          const height = image.naturalHeight || image.height;
+          const icon = document.createElement('canvas');
+          icon.width = icon.height = 128;
+          const g = icon.getContext('2d');
+          g.imageSmoothingEnabled = false;
+          g.fillStyle = '#2b2b2b'; g.fillRect(0, 0, 128, 128);
+          const scale = 116 / Math.max(width, height);
+          const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+          g.drawImage(image, (128 - w) / 2, (128 - h) / 2, w, h);
           files.push({name:'pack.png', data:PWArchive.dataURLBytes(icon.toDataURL('image/png'))});
         }
       }catch(_){}

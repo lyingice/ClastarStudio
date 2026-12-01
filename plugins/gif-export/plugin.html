@@ -126,7 +126,7 @@
           <button class="btn sm" id="playBtn">暂停</button>
         </div>
         <div class="row" style="margin-bottom:0">
-          <span class="hint" id="exportHint">导出会用当前帧间隔与缩放重新编码每一帧；透明像素保留为 GIF 透明。</span>
+          <span class="hint" id="exportHint">帧间隔留空时沿用原始时长。GIF 保留逐帧顺序与透明像素，不生成插值帧。</span>
         </div>
       </div>
     </section>
@@ -306,7 +306,6 @@
   function encodeGif(opts){
     var width = opts.width, height = opts.height;
     var frames = opts.frames;
-    var delay = Math.max(2, Math.round(opts.delayCs));
     var loop = opts.loop ? 0 : 1;
     var built = buildPalette(frames, true);
     var palette = built.palette;
@@ -340,7 +339,7 @@
       var disposal = built.hasAlpha ? 2 : 1;
       u8(0x21); u8(0xF9); u8(0x04);
       u8((disposal << 2) | (built.hasAlpha ? 1 : 0));
-      u16(delay);
+      u16(Math.min(65535, Math.max(2, Math.round(opts.delays[f] / 10))));
       u8(built.hasAlpha ? built.transparentIndex : 0);
       u8(0x00);
       u8(0x2C);
@@ -369,8 +368,9 @@
 
   /* ---------------- 状态 ---------------- */
   var items = [];
-  var current = null;         /* { name, strip, frameW, frameH, frameCount, fromCard } */
-  var frameCache = [];        /* 原始尺寸 RGBA 帧 */
+  var current = null;
+  var frameCache = [];
+  var loadSequence = 0;
   var query = '';
   var delayMs = 100;
   var scale = 1;
@@ -379,6 +379,12 @@
   var playIndex = 0;
   var playTimer = null;
 
+  function positiveTicks(value){
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  }
+  function playbackDelay(index){
+    return q('#delay').value === '' ? frameCache[index].duration : delayMs;
+  }
   function frameCountOf(meta){
     if(!meta) return 1;
     return Math.max(1, Math.min(512, Math.round(+meta.frames || 1)));
@@ -435,17 +441,20 @@
     var brief = null;
     for(var i = 0; i < items.length; i++){ if(items[i].id === id){ brief = items[i]; break; } }
     if(!brief) return;
+    var request = ++loadSequence;
     try{
       var res = await call('library.getCard', { id:id });
+      if(request !== loadSequence) return;
       var card = res && res.card;
       if(!card || !(card.full || card.thumb)){ toast('这张卡片没有图像数据'); return; }
       var meta = card.texSize || brief.texSize || null;
       var strip = card.full || card.thumb;
       await loadStrip({
-        id:id, name:brief.name, strip:strip,
+        request:request, id:id, name:brief.name, strip:strip,
         frameW: (meta && meta.w) || 0,
         frameH: (meta && meta.h) || 0,
         frameCount: frameCountOf(meta),
+        animation: card.mcmeta || (card.ref && card.ref.mcmeta),
         fromCard:true
       });
     }catch(err){
@@ -457,6 +466,7 @@
     var im;
     try{ im = await imageOf(src.strip); }
     catch(err){ toast('图像解析失败'); return; }
+    if(src.request !== loadSequence) return;
     var w = Math.max(1, Math.round(src.frameW || im.naturalWidth));
     var h = Math.max(1, Math.round(src.frameH || im.naturalWidth));
     var naturalW = im.naturalWidth, naturalH = im.naturalHeight;
@@ -468,39 +478,71 @@
         w = naturalW; h = naturalH; src.frameCount = 1;
       }
     }
-    var frames = Math.max(1, Math.min(512, Math.round(src.frameCount || Math.round(naturalH / h) || 1)));
-    if(frames * h > naturalH && h > 0){
-      frames = Math.max(1, Math.floor(naturalH / h));
+    var meta = src.animation;
+    if(typeof meta === 'string'){
+      try{ meta = JSON.parse(meta.replace(/^\uFEFF/, '')); }catch(_){ meta = null; }
     }
+    var animation = meta && meta.animation;
+    if(animation){
+      var declaredW = positiveTicks(animation.width);
+      var declaredH = positiveTicks(animation.height);
+      var side = Math.min(naturalW, naturalH);
+      if(declaredW || declaredH || !src.frameW || !src.frameH){
+        w = declaredW || (declaredH ? naturalW : side);
+        h = declaredH || (declaredW ? naturalH : side);
+      }
+    }
+    if(w <= 0 || h <= 0 || (src.fromCard && (naturalW % w || naturalH % h))){
+      w = naturalW;
+      h = naturalH;
+    }
+    var capacity = Math.floor(naturalW / w) * Math.floor(naturalH / h);
+    var frames = Math.max(1, Math.min(512, capacity, animation ? capacity : Math.round(src.frameCount || capacity)));
     current = {
       id:src.id || null, name:src.name, strip:src.strip,
-      frameW:w, frameH:h, frameCount:frames, fromCard:!!src.fromCard
+      frameW:w, frameH:h, frameCount:frames, animation:animation, fromCard:!!src.fromCard
     };
+    q('#frameCount').disabled = q('#frameW').disabled = current.fromCard;
+    q('#delay').value = animation ? '' : delayMs;
+    q('#delay').placeholder = '原始';
     q('#frameCount').value = frames;
     q('#frameW').value = w;
-    await decodeFrames();
+    await decodeFrames(im);
+    if(src.request !== loadSequence) return;
     renderList();
     q('#exportBtn').disabled = !frameCache.length;
     q('#sourceState').textContent = current.name + ' · ' + w + '×' + h + ' · ' + frames + ' 帧';
   }
 
-  async function decodeFrames(){
+  async function decodeFrames(image){
     if(!current){ frameCache = []; return; }
-    var im = await imageOf(current.strip);
+    var selection = current;
+    var request = loadSequence;
+    var im = image || await imageOf(selection.strip);
+    if(selection !== current || request !== loadSequence) return;
     var fw = current.frameW, fh = current.frameH, n = current.frameCount;
     var cv = document.createElement('canvas');
     cv.width = fw; cv.height = fh;
     var ctx = cv.getContext('2d', { willReadFrequently:true });
     ctx.imageSmoothingEnabled = false;
-    var out = [];
-    for(var i = 0; i < n; i++){
-      var sy = i * fh;
-      if(sy + fh > im.naturalHeight) break;
-      ctx.clearRect(0, 0, fw, fh);
-      ctx.drawImage(im, 0, sy, fw, fh, 0, 0, fw, fh);
-      out.push(ctx.getImageData(0, 0, fw, fh).data);
-    }
-    frameCache = out;
+    var columns = Math.floor(im.naturalWidth / fw);
+    var count = Math.min(n, columns * Math.floor(im.naturalHeight / fh));
+    var animation = current.animation;
+    var entries = (Array.isArray(animation?.frames) ? animation.frames : []).map(frame =>
+      typeof frame === 'number' ? { index:frame } : frame
+    ).filter(frame => Number.isInteger(frame?.index) && frame.index >= 0 && frame.index < count);
+    if(!entries.length) entries = Array.from({length:count}, (_, index) => ({index:index}));
+    var pixels = new Map();
+    var frametime = positiveTicks(animation?.frametime) || 1;
+    frameCache = entries.map(frame => {
+      var index = frame.index;
+      if(!pixels.has(index)){
+        ctx.clearRect(0, 0, fw, fh);
+        ctx.drawImage(im, index % columns * fw, Math.floor(index / columns) * fh, fw, fh, 0, 0, fw, fh);
+        pixels.set(index, ctx.getImageData(0, 0, fw, fh).data);
+      }
+      return { pixels:pixels.get(index), duration:animation ? (positiveTicks(frame.time) || frametime) * 50 : delayMs };
+    });
     playIndex = 0;
     renderMeta();
     renderPreview();
@@ -519,7 +561,7 @@
       '<span class="stat"><b>' + current.frameW + '×' + current.frameH + '</b>单帧</span>' +
       '<span class="stat"><b>' + frameCache.length + '</b>帧</span>' +
       '<span class="stat"><b>' + outW + '×' + outH + '</b>输出</span>' +
-      '<span class="stat"><b>' + Math.round(1000 / Math.max(10, delayMs)) + '</b>fps</span>';
+      '<span class="stat"><b>' + (q('#delay').value === '' ? '原始' : Math.round(1000 / Math.max(20, delayMs)) + ' fps') + '</b>帧间隔</span>';
     q('#previewInfo').textContent = current.name + ' · ' + frameCache.length + ' 帧';
   }
 
@@ -549,23 +591,22 @@
     var fd = frameCache[playIndex % frameCache.length];
     if(fd){
       var tmp = ctx.createImageData(fw, fh);
-      tmp.data.set(fd);
+      tmp.data.set(fd.pixels);
       ctx.putImageData(tmp, 0, 0);
     }
   }
 
   function startPlay(){
     stopPlay();
-    if(!frameCache.length) return;
-    if(!playing){ renderPreview(); return; }
-    playTimer = setInterval(function(){
-      if(!frameCache.length || !playing) return;
+    if(!playing || frameCache.length < 2) return;
+    playTimer = setTimeout(function(){
       playIndex = (playIndex + 1) % frameCache.length;
       renderPreview();
-    }, Math.max(20, delayMs));
+      startPlay();
+    }, Math.min(655350, Math.max(20, playbackDelay(playIndex))));
   }
   function stopPlay(){
-    if(playTimer){ clearInterval(playTimer); playTimer = null; }
+    if(playTimer){ clearTimeout(playTimer); playTimer = null; }
   }
 
   /* ---------------- 导出 ---------------- */
@@ -587,7 +628,7 @@
         src.width = current.frameW; src.height = current.frameH;
         var sctx = src.getContext('2d');
         var tmp = sctx.createImageData(current.frameW, current.frameH);
-        tmp.data.set(frameCache[i]);
+        tmp.data.set(frameCache[i].pixels);
         sctx.putImageData(tmp, 0, 0);
         ctx.clearRect(0, 0, fw, fh);
         ctx.drawImage(src, 0, 0, current.frameW, current.frameH, 0, 0, fw, fh);
@@ -595,7 +636,7 @@
       }
       var bytes = encodeGif({
         width: fw, height: fh, frames: frames,
-        delayCs: Math.max(2, Math.round(delayMs / 10)),
+        delays: frames.map((_, index) => playbackDelay(index)),
         loop: loopOn
       });
       var base64 = bytesToBase64(bytes);
@@ -646,6 +687,7 @@
     var f = e.target.files && e.target.files[0];
     e.target.value = '';
     if(!f) return;
+    var request = ++loadSequence;
     try{
       var data = await readDataURL(f);
       var im = await imageOf(data);
@@ -653,13 +695,10 @@
       var frames = (h % w === 0 && h >= w) ? Math.round(h / w) : 1;
       var fh = frames > 1 ? w : h;
       await loadStrip({
-        id:null, name:f.name.replace(/\.[^.]+$/, ''), strip:data,
+        request:request, id:null, name:f.name.replace(/\.[^.]+$/, ''), strip:data,
         frameW:w, frameH:fh, frameCount:frames, fromCard:false
       });
-      q('#frameCount').value = frames;
-      q('#frameW').value = w;
-      q('#exportBtn').disabled = !frameCache.length;
-      toast('已载入 ' + f.name + '（' + w + '×' + h + '，' + frames + ' 帧）');
+      if(request === loadSequence) toast('已载入 ' + f.name + '（' + w + '×' + fh + '，' + frames + ' 帧）');
     }catch(err){
       toast('读取失败：' + err.message);
     }

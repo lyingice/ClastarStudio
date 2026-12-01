@@ -36,7 +36,7 @@ const PWPlugins = (() => {
   const EDITOR_KINDS = ['ctex','tex','anim','block','composite','entity','color'];
   let officialCatalog = OFFICIAL.slice();
   let installed = {};          // id -> { manifest, html, source, enabled, installedAt }
-  let archives = new Map();    // archiveId -> { entries, at }
+  const archives = new Map();
   let archiveSeq = 0;
   let centerPane = null;
 
@@ -467,7 +467,10 @@ const PWPlugins = (() => {
     if(!hit || !hit.card) throw new Error('工作区里找不到这张卡片');
     const c = hit.card;
     if(params.thumb) c.thumb = params.thumb;
-    if(params.full) c.full = params.full;
+    if(params.full && params.full !== c.full){
+      c.full = params.full;
+      delete c.animDoc;
+    }
     if(params.meta) c.meta = params.meta;
     if(c.create && Array.isArray(params.slots)) c.create.slots = params.slots;
     if(c.create && Array.isArray(params.branches)) c.create.branches = params.branches;
@@ -491,12 +494,12 @@ const PWPlugins = (() => {
       for(const c of (cards || [])){
         if(out.length >= limit) return;
         if(c.type === 'folder'){ if(Array.isArray(c.cards)) walk(w, cat, c.cards); continue; }
-        if(only === 'anim' && !c.anim) continue;
+        if(only === 'anim' && !isTextureAnimation(c)) continue;
         if(only === 'image' && !(c.full || c.thumb)) continue;
         if(only === 'create' && !c.create) continue;
         out.push({
           id:c.id, name:c.name, meta:c.meta || '', badge:c.badge || '',
-          anim:!!c.anim, texSize:c.texSize || null,
+          anim:isTextureAnimation(c), texSize:c.texSize || null,
           kind:c.create ? 'create' : c.armor ? 'armor' : c.composite ? 'composite' : c.block ? 'block' : c.ctex ? 'ctex' : c.anim ? 'anim' : 'tex',
           thumb:withThumb ? (c.thumb || null) : null,
           workspace:{ id:w.id, name:w.name }, category:cat.name
@@ -530,10 +533,13 @@ const PWPlugins = (() => {
   function zipRead(params){
     const input = params.buffer;
     if(!input) throw new Error('缺少 ZIP 数据');
-    const blob = input instanceof ArrayBuffer ? new Blob([input]) : new Blob([input.buffer || input]);
-    return PWArchive.read(blob).then(entries => {
+    return PWArchive.read(input instanceof ArrayBuffer ? input : new Blob([input.buffer || input])).then(entries => {
       const id = 'a' + (++archiveSeq);
-      archives.set(id, { entries, at:Date.now() });
+      const byName = new Map();
+      for(const entry of entries){
+        if(!byName.has(entry.name)) byName.set(entry.name, entry);
+      }
+      archives.set(id, byName);
       // 只保留最近 3 个包，避免内存堆积
       [...archives.keys()].slice(0, Math.max(0, archives.size - 3)).forEach(k => archives.delete(k));
       return {
@@ -542,37 +548,34 @@ const PWPlugins = (() => {
       };
     });
   }
-  function archiveOf(id){
-    const a = archives.get(id);
-    if(!a) throw new Error('ZIP 会话已过期，请重新打开插件');
-    return a;
+  async function readZipBatch(params, limit, decode){
+    const archive = archives.get(params.archiveId);
+    if(!archive) throw new Error('ZIP 会话已过期，请重新载入资源包');
+    const names = Array.isArray(params.names) ? params.names.slice(0, limit) : [];
+    const out = Object.create(null);
+    const batchSize = 12;
+    for(let i = 0; i < names.length; i += batchSize){
+      const batch = names.slice(i, i + batchSize);
+      const values = await Promise.all(batch.map(async name => {
+        const entry = archive.get(name);
+        if(!entry) return;
+        try{ return decode(await entry.data(), name); }catch(_){}
+      }));
+      for(let j = 0; j < batch.length; j++){
+        if(values[j] !== undefined) out[batch[j]] = values[j];
+      }
+    }
+    return out;
   }
-  async function zipTextBatch(params){
-    const a = archiveOf(params.archiveId);
-    const names = Array.isArray(params.names) ? params.names.slice(0, 5000) : [];
-    const out = {};
+  function zipTextBatch(params){
     const dec = new TextDecoder('utf-8');
-    for(const name of names){
-      const e = a.entries.find(x => x.name === name);
-      if(!e) continue;
-      try{ out[name] = dec.decode(await e.data()).replace(/^\uFEFF/, ''); }catch(_){}
-    }
-    return out;
+    return readZipBatch(params, 5000, bytes => dec.decode(bytes).replace(/^\uFEFF/, ''));
   }
-  async function zipDataURLs(params){
-    const a = archiveOf(params.archiveId);
-    const names = Array.isArray(params.names) ? params.names.slice(0, 500) : [];
-    const out = {};
-    for(const name of names){
-      const e = a.entries.find(x => x.name === name);
-      if(!e) continue;
-      try{
-        const bytes = await e.data();
-        const mime = /\.png$/i.test(name) ? 'image/png' : /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'application/octet-stream';
-        out[name] = PWArchive.bytesDataURL(bytes, mime);
-      }catch(_){}
-    }
-    return out;
+  function zipDataURLs(params){
+    return readZipBatch(params, 500, (bytes, name) => {
+      const mime = /\.png$/i.test(name) ? 'image/png' : /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'application/octet-stream';
+      return PWArchive.bytesDataURL(bytes, mime);
+    });
   }
   async function netFetch(params){
     const raw = String(params.url || '').trim();
@@ -626,7 +629,7 @@ const PWPlugins = (() => {
     if(method === 'assets.fetchTextures'){
       need(p, 'library.read');
       if(typeof PWAssets === 'undefined' || !PWAssets.resolveTextures) return { textures:{} };
-      return { textures: await PWAssets.resolveTextures(params.paths || []) };
+      return { textures: await PWAssets.resolveTextures(params.paths, params.refresh === true) };
     }
     if(method === 'assets.syncTextures'){
       need(p, 'library.write');

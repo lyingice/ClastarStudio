@@ -44,22 +44,21 @@ jobs:
       - name: Check plugin inline JavaScript syntax
         run: |
           python - <<'EOF'
-          import re, subprocess, tempfile, os
+          import re, subprocess
           from pathlib import Path
-          html = Path("plugins/create-texture/plugin.html").read_text(encoding="utf-8")
-          scripts = re.findall(r'<script[^>]*>(.*?)</script>', html, re.DOTALL)
-          for i, code in enumerate(scripts):
-              if not code.strip():
-                  continue
-              with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as f:
-                  f.write(code)
-                  tmp = f.name
-              try:
-                  subprocess.run(['node', '--check', tmp], check=True)
-              finally:
-                  os.unlink(tmp)
-          print(f"Plugin inline JS OK ({len(scripts)} script blocks)")
+          for page in sorted(Path('plugins').glob('*/plugin.html')):
+              scripts = re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>', page.read_text(encoding='utf-8'), re.DOTALL)
+              for code in scripts:
+                  if not code.strip():
+                      continue
+                  subprocess.run(['node', '--check'], input=code, text=True, check=True)
+              print(f'{page}: inline JavaScript OK')
           EOF
+
+      - name: Run behavior smoke tests
+        run: |
+          node tools/test_smoke.mjs
+          node --test plugins/block-library/block-library.test.mjs
 
       - name: Start server and smoke test homepage
         run: |

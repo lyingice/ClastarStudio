@@ -36,7 +36,7 @@ required = [
     "README.md", "LICENSE",
     "src/shell/core.js", "src/shell/editors.js",
     "src/shell/plugins.js", "src/shell/assets.js",
-    "styles/assets.css", "src/embedded/anim.js",
+    "styles/assets.css", "src/embedded/ctex.js", "src/embedded/anim.js",
     "plugin.json", "plugins/catalog.json",
     "plugins/create-texture/manifest.json",
     "plugins/create-texture/plugin.html",

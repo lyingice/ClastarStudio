@@ -128,7 +128,7 @@ function activateTab(id){
   const t = S.tabs.find(x => x.id === id);
   if(!t) return;
   S.active = id; S.sel = null;
-  if(t.kind === 'tex' || t.kind === 'anim') S.lastEditor = id;
+  if(isTextureEditor(t.kind)) S.lastEditor = id;
   syncNav();
   renderTabs(); renderContent(); renderStatus();
   if(t.kind === 'recolor' && typeof recolorRefreshPalettes === 'function') recolorRefreshPalettes(t);
@@ -310,6 +310,220 @@ let saveTimer = null;
 function uidWs(){ return 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 function isAssetWorkspace(w){ return !!(w && w.assetLibrary); }
 function projectWorkspaces(){ return WS.filter(w => !w.assetLibrary); }
+function parseTextureMcmeta(value){
+  if(typeof value === 'string'){
+    try{ value = JSON.parse(value.replace(/^\uFEFF/, '')); }catch(_){ return null; }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+function cardTextureMcmeta(card){
+  return parseTextureMcmeta(card.mcmeta) || parseTextureMcmeta(card.ref && card.ref.mcmeta);
+}
+function textureFrameSize(width, height, mcmeta){
+  if(!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return {w:width || '?', h:height || '?', frames:1};
+  const animation = mcmeta && mcmeta.animation;
+  if(animation && typeof animation === 'object'){
+    const w = Math.floor(+animation.width) || (animation.height ? width : Math.min(width, height));
+    const h = Math.floor(+animation.height) || (animation.width ? height : Math.min(width, height));
+    if(w > 0 && h > 0 && width % w === 0 && height % h === 0){
+      return { w, h, frames:(width / w) * (height / h) };
+    }
+    return { w:width, h:height, frames:1 };
+  }
+  if(!mcmeta && width > 0 && height > width && height % width === 0){
+    return { w:width, h:width, frames:height / width };
+  }
+  return { w:width, h:height, frames:1 };
+}
+function isTextureAnimation(card){
+  return !!(card && (card.anim || card.texSize?.frames > 1 || cardTextureMcmeta(card)?.animation));
+}
+function cardTextureFrameSize(card, width, height){
+  const meta = cardTextureMcmeta(card);
+  const size = card.texSize;
+  if(size && Number.isInteger(size.w) && Number.isInteger(size.h) && size.w > 0 && size.h > 0 &&
+     width % size.w === 0 && height % size.h === 0){
+    const frames = (width / size.w) * (height / size.h);
+    if(frames === size.frames) return {w:size.w, h:size.h, frames};
+  }
+  return textureFrameSize(width, height, meta?.animation ? meta : card.anim ? null : {});
+}
+function textureFrameTimeline(size, mcmeta){
+  const animation = mcmeta?.animation;
+  const positiveTicks = value => Number.isSafeInteger(value) && value > 0;
+  const frametime = positiveTicks(animation?.frametime) ? animation.frametime : 1;
+  let total = 0;
+  const frames = [];
+  const append = (index, ticks) => {
+    if(!Number.isInteger(index) || index < 0 || index >= size.frames) return;
+    total += (positiveTicks(ticks) ? ticks : frametime) * 50;
+    frames.push({index, end:total});
+  };
+  if(Array.isArray(animation?.frames)){
+    for(const frame of animation.frames){
+      if(typeof frame === 'number') append(frame);
+      else if(frame) append(frame.index, frame.time);
+    }
+  }
+  if(!frames.length){
+    for(let index = 0; index < size.frames; index++) append(index);
+  }
+  return {frames, total, interpolate:animation?.interpolate === true};
+}
+function texturePreviewHTML(card, src = card.thumb || card.full, opts = {}){
+  if(isTextureAnimation(card) && (opts.full || card.full || src)){
+    const meta = cardTextureMcmeta(card);
+    const size = card.texSize;
+    return `<pw-texture-preview data-src="${esc(opts.full || card.full || src)}"` +
+      (card.anim ? ' data-animated="1"' : '') +
+      (size ? ` data-size="${esc(JSON.stringify(size))}"` : '') +
+      (meta ? ` data-meta="${esc(JSON.stringify(meta))}"` : '') +
+      (opts.alt ? ` role="img" aria-label="${esc(opts.alt)}"` : ' aria-hidden="true"') +
+      '></pw-texture-preview>';
+  }
+  if(!src) return '';
+  return `<img src="${esc(src)}" alt="${esc(opts.alt || '')}" draggable="false"${opts.lazy ? ' loading="lazy"' : ''}>`;
+}
+function drawTextureFrame(ctx, image, size, index, x, y, w, h){
+  const columns = image.naturalWidth / size.w;
+  ctx.drawImage(image, (index % columns) * size.w, Math.floor(index / columns) * size.h, size.w, size.h, x, y, w, h);
+}
+async function texturePoster(url, card){
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const size = cardTextureFrameSize(card, image.naturalWidth, image.naturalHeight);
+  if(size.frames < 2) return image;
+  const {frames} = textureFrameTimeline(size, cardTextureMcmeta(card));
+  const canvas = document.createElement('canvas');
+  canvas.width = size.w;
+  canvas.height = size.h;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  drawTextureFrame(ctx, image, size, frames[0].index, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+async function textureReferenceURL(url, card){
+  if(!isTextureAnimation(card)) return url;
+  const frame = await texturePoster(url, card);
+  return frame instanceof HTMLCanvasElement ? frame.toDataURL() : url;
+}
+function texturePreviewLabel(size){
+  return size.w + '×' + size.h + (size.frames > 1 ? ' · ' + size.frames + ' 帧' : '');
+}
+function blockMaterialCard(block, slot){
+  const meta = parseTextureMcmeta(block.mcmeta?.[slot]);
+  return {anim:!meta, mcmeta:meta && (meta.animation ? meta : {animation:meta})};
+}
+
+function textureTimelineFrame(timeline, now){
+  const {frames, total, interpolate} = timeline;
+  const time = now % total;
+  let lo = 0, hi = frames.length - 1;
+  while(lo < hi){
+    const mid = (lo + hi) >> 1;
+    if(frames[mid].end <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  const {index, end} = frames[lo];
+  const start = lo ? frames[lo - 1].end : 0;
+  const next = frames[(lo + 1) % frames.length].index;
+  const blend = interpolate && index !== next;
+  return {index, next, mix:blend ? (time - start) / (end - start) : 0, deadline:now + (blend ? Math.min(end - time, 50) : end - time)};
+}
+function paintTextureFrame(ctx, image, size, index, nextIndex = index, mix = 0){
+  const {width, height} = ctx.canvas;
+  ctx.clearRect(0, 0, width, height);
+  ctx.globalAlpha = 1 - mix;
+  drawTextureFrame(ctx, image, size, index, 0, 0, width, height);
+  if(mix){
+    ctx.globalAlpha = mix;
+    ctx.globalCompositeOperation = 'lighter';
+    drawTextureFrame(ctx, image, size, nextIndex, 0, 0, width, height);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  ctx.globalAlpha = 1;
+}
+
+const PWTexturePreviews = window.PWTexturePreviews = (() => {
+  const callbacks = new WeakMap();
+  const visible = new Set();
+  let timer;
+  function schedule(){
+    clearTimeout(timer);
+    if(document.hidden || !visible.size) return;
+    const now = performance.now();
+    let next = Infinity;
+    for(const target of visible){
+      if(!target.isConnected || (target.checkVisibility && !target.checkVisibility({visibilityProperty:true, opacityProperty:true}))) continue;
+      next = Math.min(next, callbacks.get(target)?.(now) ?? Infinity);
+    }
+    if(Number.isFinite(next)) timer = setTimeout(schedule, Math.max(1, Math.ceil(next - performance.now())));
+  }
+  const observer = new IntersectionObserver(entries => {
+    for(const {target, isIntersecting, intersectionRatio} of entries){
+      if(target.isConnected && isIntersecting && intersectionRatio > 0 && callbacks.has(target)) visible.add(target);
+      else visible.delete(target);
+    }
+    schedule();
+  });
+  function track(target, render){
+    callbacks.set(target, render);
+    observer.observe(target);
+  }
+  function untrack(target){
+    if(!target) return;
+    observer.unobserve(target);
+    callbacks.delete(target);
+    if(visible.delete(target) && !visible.size) clearTimeout(timer);
+  }
+  document.addEventListener('visibilitychange', schedule);
+  customElements.define('pw-texture-preview', class extends HTMLElement {
+    connectedCallback(){
+      track(this, now => {
+        if(this.playable) return this.renderFrame(now);
+        this.prepare();
+        return Infinity;
+      });
+    }
+    disconnectedCallback(){ untrack(this); }
+    async prepare(){
+      if(this.image) return;
+      const image = this.image = new Image();
+      image.src = this.dataset.src;
+      try{ await image.decode(); }catch(_){ return; }
+      const meta = parseTextureMcmeta(this.dataset.meta);
+      const card = {anim:!!this.dataset.animated, texSize:parseTextureMcmeta(this.dataset.size), mcmeta:meta};
+      this.size = cardTextureFrameSize(card, image.naturalWidth, image.naturalHeight);
+      this.timeline = textureFrameTimeline(this.size, meta);
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 256 / Math.max(this.size.w, this.size.h));
+      canvas.width = Math.max(1, Math.round(this.size.w * scale));
+      canvas.height = Math.max(1, Math.round(this.size.h * scale));
+      this.ctx = canvas.getContext('2d');
+      this.ctx.imageSmoothingEnabled = false;
+      this.replaceChildren(canvas);
+      this.paint(this.timeline.frames[0].index);
+      this.playable = this.timeline.frames.some(frame => frame.index !== this.timeline.frames[0].index);
+      if(this.playable && visible.has(this)) schedule();
+      else if(!this.playable) untrack(this);
+    }
+    paint(index, nextIndex = index, mix = 0){
+      if(this.lastIndex === index && this.lastMix === mix) return;
+      this.lastIndex = index;
+      this.lastMix = mix;
+      paintTextureFrame(this.ctx, this.image, this.size, index, nextIndex, mix);
+    }
+    renderFrame(now){
+      const {index, next, mix, deadline} = textureTimelineFrame(this.timeline, now);
+      this.paint(index, next, mix);
+      return deadline;
+    }
+  });
+  return {track, untrack, schedule};
+})();
+
 function normCard(c){
   const out = {
     id: c.id || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)),
@@ -326,6 +540,7 @@ function normCard(c){
   if(c.pluginData && typeof c.pluginData === 'object') out.pluginData = c.pluginData;
   if(c.armor && typeof c.armor === 'object') out.armor = c.armor;
   if(c.ctex && typeof c.ctex === 'object') out.ctex = c.ctex;
+  if(c.animDoc && typeof c.animDoc === 'object') out.animDoc = c.animDoc;
   if(c.thumb) out.thumb = c.thumb;
   if(c.full) out.full = c.full;
   if(c.texSize && typeof c.texSize === 'object'){
@@ -337,7 +552,8 @@ function normCard(c){
   }
   if(c.packPath) out.packPath = String(c.packPath);
   if(c.packNs) out.packNs = String(c.packNs);
-  if(c.mcmeta && typeof c.mcmeta === 'object') out.mcmeta = c.mcmeta;
+  const mcmeta = parseTextureMcmeta(c.mcmeta);
+  if(mcmeta) out.mcmeta = mcmeta;
   if(c.sourcePath) out.sourcePath = String(c.sourcePath);
   if(c.colors) { out.style = c.style || 'noise'; out.colors = c.colors; }
   if(Array.isArray(c.cards)) out.cards = c.cards.map(normCard);

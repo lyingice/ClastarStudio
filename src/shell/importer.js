@@ -168,7 +168,7 @@ const PWImport = (() => {
       if(e.dir || !/\.png\.mcmeta$/i.test(e.name)) continue;
       try{
         const text = new TextDecoder('utf-8').decode(await e.data()).replace(/^\uFEFF/, '');
-        metaEntries.set(e.name.replace(/\.mcmeta$/i, ''), JSON.parse(text));
+        metaEntries.set(e.name.replace(/\\/g, '/').replace(/\.mcmeta$/i, ''), parseTextureMcmeta(text));
       }
       catch(_){}
     }
@@ -180,11 +180,11 @@ const PWImport = (() => {
       try{
         const blob = new Blob([await e.data()], {type:'image/png'});
         const img = await readImage(blob);
-        const cap = img.naturalHeight > img.naturalWidth
-          ? Math.min(512, Math.max(128, img.naturalHeight))
-          : 128;
-        const enc = encodeImage(img, cap);
-        return {path, ...enc, meta:metaEntries.get(path) || metaEntries.get(path.replace(/\.png$/i, '')) || null};
+        const meta = metaEntries.get(path) || null;
+        const size = textureFrameSize(img.naturalWidth, img.naturalHeight, meta);
+        const enc = encodeImage(img, meta?.animation || size.frames > 1 ? Infinity : 128);
+        if(size.frames > 1) enc.thumb = makeThumbDataURL(img, size.w, size.h);
+        return {path, ...enc, meta, size};
       }catch(err){ return {path, error:err.message || String(err)}; }
     });
     const good = infos.filter(x => !x.error);
@@ -210,25 +210,13 @@ const PWImport = (() => {
         continue;
       }
       const cls = classify(info.path);
-      const meta = info.meta;
-      /* .mcmeta 才是动画的真源：优先用 animation.width/height 切帧（不要求竖直条带），
-         其次看 animation.frames 数组长度，最后才退回「高是宽的整数倍」的老推断 */
-      const animMeta = (meta && typeof meta === 'object' && meta.animation) ? meta.animation : null;
-      const tw = (animMeta && +animMeta.width > 0) ? Math.floor(+animMeta.width) : info.w;
-      const th = (animMeta && +animMeta.height > 0) ? Math.floor(+animMeta.height) : (animMeta ? info.w : info.h);
-      let frames = 1;
-      if(animMeta){
-        if(Array.isArray(animMeta.frames) && animMeta.frames.length) frames = animMeta.frames.length;
-        else if(th > 0 && info.h > th) frames = Math.max(1, Math.floor(info.h / th));
-        else frames = 1;
-      }else if(info.w > 0 && info.h > info.w && info.h % info.w === 0){
-        frames = Math.round(info.h / info.w);
-      }
-      const isAnim = !!(animMeta && frames > 1) || frames > 1;
+      const {meta, size} = info;
+      const {frames} = size;
+      const isAnim = frames > 1;
       const card = {
         id:'i' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),
         name:info.path.split('/').pop().replace(/\.png$/i, ''),
-        meta:info.w + '×' + info.h + (frames > 1 ? ' · ' + frames + ' 帧' : '') + ' · ZIP',
+        meta:texturePreviewLabel(size) + ' · ZIP',
         badge:isAnim ? '动画' : cls.badge,
         anim:isAnim,
         type:'item',
@@ -237,7 +225,7 @@ const PWImport = (() => {
         packPath:info.path,
         packNs:cls.ns
       };
-      if(frames > 1) card.texSize = { w:tw, h:th, frames };
+      if(isAnim || meta?.animation) card.texSize = size;
       if(meta && typeof meta === 'object') card.mcmeta = meta;
       if(cls.kind === 'equipment') card.badge = cls.badge;
       placeCard(ws, card, cls.cat, cls.sub);
@@ -295,6 +283,12 @@ const PWImport = (() => {
   /* ============================================================
      仓库素材选择器
      ============================================================ */
+  function libraryAssetTexture(asset){
+    if(asset.kind === 'texture') return asset.card;
+    if(asset.kind === 'block') return blockMaterialCard(asset.card.block, asset.slot);
+    return {};
+  }
+
   function collectAssets(){
     const out = [];
     WS.forEach(w => {
@@ -380,7 +374,7 @@ const PWImport = (() => {
       }
       grid.innerHTML = list.slice(0, 300).map((a, i) =>
         '<button type="button" class="pick-item" data-i="' + all.indexOf(a) + '" title="' + esc(a.ws.name + ' / ' + a.name) + '">' +
-          '<span class="pick-thumb"><img src="' + (a.card.thumb || a.url) + '" alt="" loading="lazy"></span>' +
+          '<span class="pick-thumb">' + texturePreviewHTML(libraryAssetTexture(a), a.kind === 'texture' ? a.card.thumb || a.url : a.url || a.card.thumb, {lazy:true, full:a.url}) + '</span>' +
           '<span class="pick-info"><b>' + esc(a.name) + '</b><span>' + esc(a.ws.name) + ' · ' + esc(a.cat.name) + '</span></span>' +
           '<span class="pick-kind">' + esc(a.kind === 'armor' ? '盔甲层' : a.kind === 'composite' ? '复合面' : a.kind === 'atlas' ? '复合整图' : a.kind === 'block' ? '方块材质' : '纹理') + '</span>' +
         '</button>').join('');
@@ -439,6 +433,6 @@ const PWImport = (() => {
     }, true);
   }
 
-  return {importZip, openLibraryPicker, collectAssets, classify, encodeImage, bindGlobal};
+  return {importZip, openLibraryPicker, collectAssets, libraryAssetTexture, classify, encodeImage, bindGlobal};
 })();
 document.addEventListener('DOMContentLoaded', () => { try{ PWImport.bindGlobal(); }catch(e){} });

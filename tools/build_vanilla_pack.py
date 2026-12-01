@@ -10,11 +10,13 @@ Output:
 
 The local/ directory is ignored by git. Nothing is uploaded.
 """
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import datetime
 import json
+import re
 import shutil
 import struct
+import subprocess
 import sys
 import zipfile
 
@@ -50,7 +52,11 @@ def main():
             if info.is_dir() or not name.startswith('assets/minecraft/textures/') or not name.endswith('.png'):
                 continue
             rel = name[len('assets/minecraft/textures/'):]
-            data = z.read(name)
+            if not re.fullmatch(r'[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*\.png', rel) or any(
+                part in ('.', '..') for part in PurePosixPath(rel).parts
+            ):
+                continue
+            data = z.read(info)
             w, h = png_size(data)
             target = TEX / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -88,6 +94,11 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'catalog.json').write_text(json.dumps(catalog, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
     print('Created %s (%d textures, %.1f MB catalog)' % (OUT, len(items), (OUT / 'catalog.json').stat().st_size / 1024 / 1024))
+    if any(n.startswith('assets/minecraft/blockstates/') and n.endswith('.json') for n in names) and any(
+        n.startswith('assets/minecraft/models/block/') and n.endswith('.json') for n in names
+    ):
+        indexer = ROOT / 'plugins' / 'block-library' / 'models' / 'build_index.py'
+        subprocess.run([sys.executable, str(indexer), str(jar), version], check=True)
     return 0
 
 

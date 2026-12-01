@@ -187,7 +187,7 @@ const PWShortcuts = (() => {
     try{
       if(!fr || !fr.contentDocument) return;
       const d = fr.contentDocument;
-      const isTexUnified = (t.kind === 'ctex' || t.kind === 'tex');
+      const isTexUnified = isTextureEditor(t.kind);
       const map = isTexUnified
         ? { pencil:'editor.brush', eraser:'editor.eraser', fill:'editor.bucket', pick:'editor.picker',
             line:'editor.line', rect:'editor.rect', ellipse:'editor.ellipse', move:'editor.move', select:'editor.select' }
@@ -225,14 +225,25 @@ const PWShortcuts = (() => {
       const w = fr.contentWindow;
       if(w.__pwShortcutBound) return;
       w.__pwShortcutBound = true;
-      const isTexUnified = (t.kind === 'ctex' || t.kind === 'tex');
+      const isTexUnified = isTextureEditor(t.kind);
       const toolMap = isTexUnified
         ? { 'editor.brush':'pencil', 'editor.eraser':'eraser', 'editor.bucket':'fill', 'editor.picker':'pick',
             'editor.line':'line', 'editor.rect':'rect', 'editor.ellipse':'ellipse', 'editor.move':'move', 'editor.select':'select' }
         : { 'editor.line':'line', 'editor.rect':'rect', 'editor.ellipse':'ellipse', 'editor.move':'move', 'editor.select':'select' };
       const selFmt = isTexUnified ? '#tools [data-tool="' : '#toolSeg [data-v="';
       w.addEventListener('keydown', e => {
-        if(e.defaultPrevented || editableTarget(e.target)) return;
+        if(e.defaultPrevented || editableTarget(e.target) || w.doc?.frames <= 1 || w.document.querySelector('.modal.show')) return;
+        const combo = comboFromEvent(e);
+        if(!combo) return;
+        const step = combo === keyFor('editor.prevFrame') ? -1 : combo === keyFor('editor.nextFrame') ? 1 : 0;
+        if(!step && combo !== keyFor('editor.play')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if(step) w.setSelectedFrame(Math.max(0, Math.min(w.doc.frames - 1, w.doc.curFrame + step)));
+        else if(!e.repeat) w.toggleFramePlayback();
+      }, true);
+      w.addEventListener('keydown', e => {
+        if(e.defaultPrevented || editableTarget(e.target) || w.document.querySelector('.modal.show')) return;
         const combo = comboFromEvent(e);
         if(!combo) return;
         for(const [id, tool] of Object.entries(toolMap)){

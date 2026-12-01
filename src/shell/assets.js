@@ -35,22 +35,26 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
   function localCards(){
     if(localCache) return localCache;
     const items = localCatalog && Array.isArray(localCatalog.items) ? localCatalog.items : [];
-    localCache = items.map(item => ({
-      card:{
-        id:'vanilla:' + item.path,
-        name:item.name,
-        meta:'原版 · ' + item.width + '×' + item.height + ' · ' + (CAT_LABEL[item.category] || item.category),
-        badge:'原版', type:'item', local:true,
-        thumb:item.url, full:item.url,
-        ref:{
-          namespace:'minecraft', path:item.path, category:item.category, group:'原版',
-          source:item.source || ('Minecraft ' + (localCatalog.version || '') + ' · 本地内容包'),
-          width:item.width, height:item.height, addedAt:0, favorite:false,
-          mcmeta:item.mcmeta || null, localURL:item.url
-        }
-      },
-      cat:{ name:'原版' }
-    }));
+    localCache = items.map(item => {
+      const mcmeta = parseTextureMcmeta(item.mcmeta);
+      const size = textureFrameSize(item.width, item.height, mcmeta || {});
+      return {
+        card:{
+          id:'vanilla:' + item.path,
+          name:item.name,
+          meta:'原版 · ' + texturePreviewLabel(size) + ' · ' + (CAT_LABEL[item.category] || item.category),
+          badge:'原版', type:'item', local:true, anim:size.frames > 1, texSize:size,
+          thumb:item.url, full:item.url,
+          ref:{
+            namespace:'minecraft', path:item.path, category:item.category, group:'原版',
+            source:item.source || ('Minecraft ' + (localCatalog.version || '') + ' · 本地内容包'),
+            width:item.width, height:item.height, addedAt:0, favorite:false,
+            mcmeta, localURL:item.url
+          }
+        },
+        cat:{ name:'原版' }
+      };
+    });
     return localCache;
   }
   function allCards(){
@@ -61,7 +65,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
   }
   async function ensureLocal(){
     if(localPromise) return localPromise;
-    localPromise = fetch('local/vanilla/catalog.json', { cache:'no-store' })
+    localPromise = fetch('local/vanilla/catalog.json', { cache:'no-store', signal:AbortSignal.timeout(4500) })
       .then(res => {
         if(!res.ok) return null;
         return res.json();
@@ -75,6 +79,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       })
       .catch(() => null)
       .finally(() => {
+        if(!localCatalog) localPromise = null;
         if(page) render(page);
       });
     return localPromise;
@@ -293,10 +298,10 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       }else{
         grid.innerHTML=pageList.map(x=>{
           const c=x.card, r=c.ref;
-          const anim=r.mcmeta?'<i class="as-badge anim">动画</i>':'';
+          const anim=isTextureAnimation(c)?'<i class="as-badge anim">动画</i>':'';
           const fav=r.favorite?'<i class="as-badge fav">★</i>':'';
           return `<button class="as-card${state.selected===c.id?' on':''}" data-asset="${c.id}" title="${esc(c.name+' · '+(r.namespace||'local')+'/'+(r.path||''))}">
-            <span class="as-thumb"><img src="${c.full || c.thumb}" alt="" loading="lazy"></span>
+            <span class="as-thumb">${texturePreviewHTML(c, undefined, {lazy:true})}</span>
             <span class="as-name">${esc(c.name)}</span>
             <span class="as-meta">${esc(r.namespace||'local')} · ${esc(CAT_LABEL[r.category]||r.category||'其他')}</span>
             ${anim}${fav}
@@ -356,17 +361,18 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     const hit=state.selected?cardById(state.selected):null;
     if(!hit){ box.innerHTML='<div class="as-detail-empty">选一张素材查看详情<br><span>可直接设为编辑器参考图</span></div>'; return; }
     const c=hit.card, r=c.ref;
+    const size=cardTextureFrameSize(c, r.width, r.height);
     box.innerHTML = `
-      <div class="as-preview"><img src="${c.full || c.thumb}" alt=""></div>
+      <div class="as-preview">${texturePreviewHTML(c, c.full || c.thumb, {alt:c.name})}</div>
       <h3>${esc(c.name)}</h3>
       <div class="as-detail-meta">
         <div><span>来源</span><b>${esc(groupOf(r))}</b></div>
         <div><span>命名空间</span><b>${esc(r.namespace||'local')}</b></div>
         <div><span>分类</span><b>${esc(CAT_LABEL[r.category]||r.category||'其他')}</b></div>
-        <div><span>尺寸</span><b>${r.width||'?'} × ${r.height||'?'}</b></div>
+        <div><span>${size.frames > 1 ? '帧尺寸' : '尺寸'}</span><b>${texturePreviewLabel(size)}</b></div>
         <div><span>路径</span><b title="${esc(r.path||'')}">${esc(r.path||'')}</b></div>
         ${r.source?`<div><span>来源包</span><b title="${esc(r.source)}">${esc(r.source)}</b></div>`:''}
-        ${r.mcmeta?'<div><span>动画</span><b>有 .mcmeta</b></div>':''}
+        ${cardTextureMcmeta(c)?.animation?'<div><span>动画</span><b>有 .mcmeta</b></div>':''}
       </div>
       <div class="as-detail-actions">
         <button class="btn pri" data-as-act="ref">设为参考图</button>
@@ -416,7 +422,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     const metaMap=new Map();
     for(const e of entries){
       if(e.dir || !/\.png\.mcmeta$/i.test(e.name)) continue;
-      try{ metaMap.set(e.name.replace(/\.mcmeta$/i,''), JSON.parse(new TextDecoder().decode(await e.data()))); }catch(_){}
+      try{ metaMap.set(e.name.replace(/\\/g,'/').replace(/\.mcmeta$/i,''), parseTextureMcmeta(new TextDecoder().decode(await e.data()))); }catch(_){}
     }
     const images=entries.filter(e => !e.dir && /\.png$/i.test(e.name) && !/^__MACOSX\//i.test(e.name) && !/(^|\/)pack\.png$/i.test(e.name));
     if(!images.length){ showImport(false); toast('压缩包里没有 PNG 纹理'); return; }
@@ -433,14 +439,19 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         else{
           const blob=new Blob([await e.data()],{type:'image/png'});
           const im=await imageOfBlob(blob);
-          const rec=encodeImage(im, 256);
+          const mcmeta=metaMap.get(path)||null;
+          const size=textureFrameSize(im.naturalWidth, im.naturalHeight, mcmeta || {});
+          const rec=encodeImage(im, size.frames > 1 ? Infinity : 256);
           const card={
             id:'a'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),
             name:path.split('/').pop().replace(/\.png$/i,''),
-            meta:`${rec.w}×${rec.h} · ${cls.namespace} · ${CAT_LABEL[cls.category]||cls.category}`,
-            badge:'素材', type:'item', thumb:rec.thumb, full:rec.full,
-            ref:{namespace:cls.namespace,path,category:cls.category,group:cls.group,source:file.name,width:rec.w,height:rec.h,addedAt:Date.now(),favorite:false,mcmeta:metaMap.get(path)||null}
+            meta:`${texturePreviewLabel(size)} · ${cls.namespace} · ${CAT_LABEL[cls.category]||cls.category}`,
+            badge:size?.frames>1?'动画':'素材', anim:size?.frames>1, type:'item',
+            thumb:size?.frames>1?makeThumbDataURL(im,size.w,size.h):rec.thumb, full:rec.full,
+            ref:{namespace:cls.namespace,path,category:cls.category,group:cls.group,source:file.name,width:rec.w,height:rec.h,addedAt:Date.now(),favorite:false,mcmeta}
           };
+          if(size) card.texSize=size;
+          if(mcmeta) card.mcmeta=mcmeta;
           addCard(w,cls.group,card);
           added++;
         }
@@ -528,12 +539,10 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     if(!t || !t._frame){ toast('先打开一个纹理 / 动画编辑器，再点「设为参考图」'); return; }
     try{
       const w=t._frame.contentWindow;
-      const res=await fetch(c.full || c.thumb);
-      const blob=await res.blob();
-      const file=new w.File([blob],(c.name||'reference')+'.png',{type:'image/png'});
-      if(typeof w.rpImportFile!=='function') throw new Error('当前编辑器没有参考图面板');
+      const url=await textureReferenceURL(c.full || c.thumb, c);
+      if(typeof w.rpLoadImage!=='function') throw new Error('当前编辑器没有参考图面板');
       activateTab(t.id);
-      w.rpImportFile(file);
+      w.rpLoadImage(url);
       toast('已设为参考图：'+c.name);
     }catch(err){
       toast('设置参考图失败：'+err.message);
@@ -563,15 +572,21 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         const res=await fetch(c.ref.localURL);
         if(!res.ok) throw new Error('HTTP '+res.status);
         const im=await imageOfBlob(await res.blob());
-        const rec=encodeImage(im,256);
-        copy.thumb=rec.thumb; copy.full=rec.full;
+        const size=cardTextureFrameSize(c, im.naturalWidth, im.naturalHeight);
+        const rec=encodeImage(im,size.frames > 1 ? Infinity : 256);
+        copy.thumb=size.frames > 1 ? makeThumbDataURL(im, size.w, size.h) : rec.thumb;
+        copy.full=rec.full;
         copy.ref.width=rec.w; copy.ref.height=rec.h;
+        if(size.frames > 1){
+          copy.texSize=size;
+          copy.anim=true;
+        }
         copy.ref.localURL=null;
       }catch(err){ toast('读取原版纹理失败：'+err.message); return; }
     }
     copy.local=false;
     copy.id='a'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
-    copy.badge='素材'; copy.meta=(copy.meta||'')+' · 来自素材库';
+    copy.badge=isTextureAnimation(copy)?'动画':'素材'; copy.meta=(copy.meta||'')+' · 来自素材库';
     ws.cats[0].cards.unshift(copy);
     saveData(); refreshList(); renderStatus();
     toast('已复制到工作区：'+ws.name);
@@ -598,10 +613,10 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       fr.readAsDataURL(blob);
     });
   }
-  async function resolveTextures(paths){
+  async function resolveTextures(paths, refresh){
     await ensureLocal();
     const want = [...new Set((Array.isArray(paths) ? paths : []).map(x => String(x || '').trim()).filter(Boolean))].slice(0, 400);
-    const out = {};
+    const out = Object.create(null);
     if(!want.length) return out;
     /* localCards() 返回 { card, cat } 包装，必须取 .card.ref（旧实现直接读 c.ref 导致永远匹配不到） */
     const localMap = new Map();
@@ -620,32 +635,35 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     }
     const pending = [];
     for(const p of want){
-      if(pluginTexCache.has(p)){
-        const cached = pluginTexCache.get(p);
-        if(cached) out[p] = cached;
+      if(!refresh && pluginTexCache.has(p)){
+        out[p] = pluginTexCache.get(p);
         continue;
       }
       const lc = localMap.get(p);
-      if(lc && lc.ref && lc.ref.localURL){
+      if(lc){
+        if(refresh) pluginTexCache.delete(p);
         pending.push({ path:p, url:lc.ref.localURL });
         continue;
       }
       const cc = customMap.get(p);
-      if(cc && (cc.full || cc.thumb)){
-        const data = cc.full || cc.thumb;
-        pluginTexCache.set(p, data);
-        out[p] = data;
-      }
+      if(cc && (cc.full || cc.thumb)) out[p] = cc.full || cc.thumb;
     }
-    await Promise.all(pending.map(async item => {
-      try{
-        const res = await fetch(item.url);
-        if(!res.ok){ pluginTexCache.set(item.path, null); return; }
-        const data = await blobToDataURL(await res.blob());
-        pluginTexCache.set(item.path, data);
-        out[item.path] = data;
-      }catch(_){ pluginTexCache.set(item.path, null); }
-    }));
+    let next = 0;
+    const read = async () => {
+      while(next < pending.length){
+        const { path, url } = pending[next++];
+        try{
+          const res = await fetch(url, { cache:refresh ? 'reload' : 'default', signal:AbortSignal.timeout(5000) });
+          if(!res.ok) continue;
+          const blob = await res.blob();
+          if(blob.type !== 'image/png' || !blob.size) continue;
+          const data = await blobToDataURL(blob);
+          pluginTexCache.set(path, data);
+          out[path] = data;
+        }catch(_){}
+      }
+    };
+    await Promise.all(Array.from({ length:Math.min(8, pending.length) }, read));
     return out;
   }
   async function importPluginTextures(items){
@@ -659,30 +677,24 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         const cls = classify(path);
         const ns = item.namespace || cls.namespace || 'mod';
         if(exists(w, ns, path)){ dup++; continue; }
+        const mcmeta = parseTextureMcmeta(item.mcmeta);
         let thumb = item.data, full = item.data, width = +item.width || 16, height = +item.height || 16;
         try{
           const blob = await (await fetch(item.data)).blob();
           const im = await imageOfBlob(blob);
-          const rec = encodeImage(im, 256);
-          thumb = rec.thumb; full = rec.full; width = rec.w; height = rec.h;
+          const size = textureFrameSize(im.naturalWidth, im.naturalHeight, mcmeta);
+          const rec = encodeImage(im, size.frames > 1 || mcmeta?.animation ? Infinity : 256);
+          thumb = size.frames > 1 ? makeThumbDataURL(im, size.w, size.h) : rec.thumb;
+          full = rec.full; width = rec.w; height = rec.h;
         }catch(_){}
         const name = item.name || path.split('/').pop().replace(/\.png$/i, '');
         const catSlug = item.category || cls.category || 'block';
-        /* 有 .mcmeta 就按它的 width/height/frames 认动画，别只看「高是宽的整数倍」 */
-        const am = (item.mcmeta && item.mcmeta.animation) || null;
-        const tw = (am && +am.width > 0) ? Math.floor(+am.width) : width;
-        const th = (am && +am.height > 0) ? Math.floor(+am.height) : (am ? width : height);
-        let frames = 1;
-        if(am){
-          if(Array.isArray(am.frames) && am.frames.length) frames = am.frames.length;
-          else if(th > 0 && height > th) frames = Math.max(1, Math.floor(height / th));
-        }else if(width > 0 && height > width && height % width === 0){
-          frames = Math.round(height / width);
-        }
+        const size = textureFrameSize(width, height, mcmeta);
+        const {frames} = size;
         const card = {
           id:'a' + Date.now().toString(36) + Math.random().toString(36).slice(2,6),
           name,
-          meta:`${width}×${height} · ${ns} · ${CAT_LABEL[catSlug] || catSlug}` + (frames > 1 ? ' · ' + frames + ' 帧' : ''),
+          meta:`${texturePreviewLabel(size)} · ${ns} · ${CAT_LABEL[catSlug] || catSlug}`,
           badge: frames > 1 ? '动画' : '素材',
           anim: frames > 1,
           type:'item',
@@ -690,11 +702,11 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
           ref:{
             namespace:ns, path, category:catSlug, group:cls.group || '模组',
             source:item.source || '机械动力扩展', width, height,
-            addedAt:Date.now(), favorite:false, mcmeta:item.mcmeta || null
+            addedAt:Date.now(), favorite:false, mcmeta
           }
         };
-        if(frames > 1) card.texSize = { w:tw, h:th, frames };
-        if(item.mcmeta) card.mcmeta = item.mcmeta;
+        if(frames > 1 || mcmeta?.animation) card.texSize = size;
+        if(mcmeta) card.mcmeta = mcmeta;
         addCard(w, cls.group || '模组', card);
         added++;
       }catch(_){ failed++; }

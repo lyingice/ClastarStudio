@@ -1220,6 +1220,7 @@ function recolorWriteAsset(asset, dataUrl){
   const seq = recolorBeginWrite(card);
   if(asset.kind === 'full'){
     card.full = dataUrl;
+    delete card.animDoc;
     if(card.ctex){
       const img = new Image();
       img.onload = () => {
@@ -1237,11 +1238,13 @@ function recolorWriteAsset(asset, dataUrl){
       img.onload = () => {
         if(!recolorIsCurrentWrite(card, seq)) return;
         const w = img.naturalWidth, h = img.naturalHeight;
-        const frames = h > w && h % w === 0 ? h / w : 1;
+        const size = card.texSize || textureFrameSize(w, h, cardTextureMcmeta(card));
+        const {frames} = size;
+        card.texSize = size;
         card.anim = frames > 1;
         card.badge = card.anim ? '动画' : '纹理';
         card.meta = w + '×' + h + (card.anim ? ' · ' + frames + ' 帧' : ' · 纹理');
-        card.thumb = recolorMakeThumb(img, w, h, card.anim);
+        card.thumb = makeThumbDataURL(img, size.w, size.h);
         saveData();
         if($('#catList')) refreshList();
       };
