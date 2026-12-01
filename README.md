@@ -1,6 +1,25 @@
-# 像素工坊 · Pixel Workshop
+<p align="center">
+  <img src="icon-192.png" width="96" height="96" alt="像素工坊图标">
+</p>
 
-像素工坊是面向 Minecraft Java 版资源包的本地纹理工作台。你可以绘制像素纹理、编辑动画、预览方块模型，并把作品整理成资源包。当前版本为 **1.1.0**。
+<h1 align="center">像素工坊 · PIXEL WORKSHOP</h1>
+
+<p align="center">把 Minecraft 纹理的创作、整理、预览与资源包交付，收进一个本地工作台。</p>
+
+<p align="center">
+  <a href="https://github.com/lyingice/ClastarStudio/releases"><img alt="Version" src="https://img.shields.io/github/v/release/lyingice/ClastarStudio?display_name=tag&sort=semver"></a>
+  <a href="https://github.com/lyingice/ClastarStudio/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/lyingice/ClastarStudio/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4c9a2a"></a>
+</p>
+
+**像素工坊**是面向 Minecraft Java 版资源包的本地纹理工作台。你可以绘制像素纹理、编辑动画、预览方块模型，并把作品整理成资源包。
+
+- 默认无需账号或云服务，网页可直接使用。
+- 工作区与作品保存在本机，可导出备份或打包成资源包。
+- 支持本地运行，适合个人创作和局域网调试。
+
+当前版本 **v1.1.0**<br>
+本地启动用 `python serve.py`，然后打开 <http://127.0.0.1:8766/>。
 
 ## 开始使用
 
