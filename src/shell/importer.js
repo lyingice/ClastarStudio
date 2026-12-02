@@ -158,10 +158,10 @@ const PWImport = (() => {
   async function importZip(file){
     let entries;
     try{ entries = await PWArchive.read(file); }
-    catch(err){ toast('ZIP 解析失败：' + (err.message || err)); return; }
+    catch(err){ toast('ZIP 解析失败：' + (err.message || err)); return { imported:0, failed:0, total:0 }; }
     const pngs = entries.filter(e => !e.dir && /\.png$/i.test(e.name) && !/^__MACOSX\//i.test(e.name)
       && !/(^|\/)pack\.png$/i.test(e.name) && !/(^|\/)\._/.test(e.name));
-    if(!pngs.length){ toast('这个 ZIP 里没有 PNG 纹理'); return; }
+    if(!pngs.length){ toast('这个 ZIP 里没有 PNG 纹理'); return { imported:0, failed:0, total:0 }; }
 
     const metaEntries = new Map();
     for(const e of entries){
@@ -188,7 +188,7 @@ const PWImport = (() => {
       }catch(err){ return {path, error:err.message || String(err)}; }
     });
     const good = infos.filter(x => !x.error);
-    if(!good.length){ toast('PNG 都读取失败了'); return; }
+    if(!good.length){ toast('PNG 都读取失败了'); return { imported:0, failed:infos.length, total:pngs.length }; }
 
     const zipName = file.name.replace(/\.zip$/i, '').trim() || '导入资源包';
     const ws = ensureWs(zipName);
@@ -274,6 +274,7 @@ const PWImport = (() => {
     const cats = ws.cats.filter(c => c.cards.length).map(c => c.name + ' ' + countCards(c)).join(' · ');
     toast('已导入 ' + imported + ' 项到「' + ws.name + '」' + (failed ? '，失败 ' + failed : ''));
     if(cats) setTimeout(() => toast(cats), 700);
+    return { wsId: ws.id, workspaceName: ws.name, imported, failed, total: pngs.length };
   }
 
   function countCards(cat){

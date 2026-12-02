@@ -15,7 +15,7 @@
   const MAX_LLM_STRING = 1500;
   const MAX_PREVIEWS = 24;
 
-  const DEFAULT_SYSTEM_PROMPT = '你是像素工坊（ClastarStudio）的纹理创作助手。你可以通过工具查看工作区、检索纹理、分析颜色、换色、套用色阶、生成变种、绘制纹理，并在必要时保存回仓库或导出资源包。\n\n工作规则：\n1. 不确定素材 ID 时，先用 list_textures / search_assets / list_cards 查找，不要编造 ID。\n2. 修改仓库或导出文件前，先用预览工具生成结果并向用户说明，再调用破坏性工具（会弹出确认）。\n3. 工具结果里的「[图像预览已展示给用户]」表示图片已经显示在界面上，不要索要、复述或猜测图片数据。\n4. 一次只做用户要求的事，避免无关改动；参数和说明使用简体中文。';
+  const DEFAULT_SYSTEM_PROMPT = '你是像素工坊（ClastarStudio）的纹理与项目创作助手。你可以通过工具查看工作区、检索项目/素材/模型/插件、分析颜色、换色、套用色阶、生成变种、绘制纹理，并在必要时保存回仓库、管理模型库、安装插件或导出资源包。\n\n工作规则：\n1. 先了解项目再动手：用 context_get / project_overview 获取当前上下文，用 index_search 查找卡片、纹理、模型、素材或插件；不要编造 ID。\n2. 导入素材会弹出文件选择框：调用导入工具前先说明会把哪些文件导入到哪个工作区/分类，等用户准备好再执行。\n3. 插件需求遵循固定流程：先用 plugin_sdk_read 阅读 SDK，再用 plugin_draft 校验代码，然后用 plugin_preview 预览，最后才 plugin_install；不要跳步。\n4. 任何写入或破坏性操作（保存/覆盖/删除/导出/安装等）都必须先生成预览并向用户说明，等待确认后再调用；破坏性工具会弹出同意卡片。\n5. 插件代码必须是沙箱内的自包含实现：不要生成直接访问 parent.document、eval、localStorage 或直接 fetch 的代码。\n6. 工具结果里的「[图像预览已展示给用户]」表示图片已经显示在界面上，不要索要、复述或猜测图片数据；一次只做用户要求的事，参数和说明使用简体中文。';
 
   const DEFAULT_CONFIG = {
     provider: 'openai',
@@ -647,6 +647,7 @@
       description: String(def.description || ''),
       parameters: def.parameters || { type:'object', properties:{} },
       destructive: !!def.destructive,
+      snapshot: !!def.snapshot,
       handler: async function(args){
         try{ return await rawHandler(args); }
         catch(err){ return { error:redact(errorMessage(err)) }; }
@@ -658,6 +659,20 @@
     return tool;
   }
   function findTool(name){ return tools.find(t => t.name === name) || null; }
+  function safeBeforeTool(name, args, tool){
+    try{
+      const actions = window.PWAgentActions;
+      if(actions && typeof actions.beforeTool === 'function') return actions.beforeTool(name, args, tool);
+    }catch(_){}
+    return null;
+  }
+  function safeAfterTool(name, args, result, ok, error){
+    try{
+      const actions = window.PWAgentActions;
+      if(actions && typeof actions.afterTool === 'function') return actions.afterTool(name, args, result, ok, error);
+    }catch(_){}
+    return null;
+  }
   function toolsForLLM(){
     return tools.map(t => ({
       name: t.name,
@@ -1188,7 +1203,21 @@
         if(interrupted()) throw abortError();
         if(round > 0) emit('status', '思考中…');
         const adapter = adapterFor(config.provider);
-        const req = adapter.build(state.messages, toolsForLLM(), config, apiKey);
+        /* 每轮注入最新的项目上下文；只构造临时 config，不改动用户配置 */
+        let roundConfig = config;
+        try{
+          const context = window.PWAgentContext;
+          const extra = context && typeof context.prompt === 'function'
+            ? String(context.prompt() || '').slice(0, 1000)
+            : '';
+          if(extra){
+            roundConfig = Object.assign({}, config, {
+              systemPrompt: (config.systemPrompt ? config.systemPrompt + '\n\n' : '') +
+                '【当前项目上下文】' + extra
+            });
+          }
+        }catch(_){}
+        const req = adapter.build(state.messages, toolsForLLM(), roundConfig, apiKey);
         const resp = await transport(req, ctrl.signal);
         if(interrupted()) throw abortError();
         if(!resp.ok) throw await httpError(resp);
@@ -1218,9 +1247,11 @@
           emit('toolcall', { id, name, args });
 
           let result;
+          let auditError = null;
           const tool = findTool(name);
           if(!tool){
             result = { error: '未知工具：' + name };
+            auditError = result.error;
           }else{
             let approved = true;
             if(tool.destructive){
@@ -1229,15 +1260,21 @@
             }
             if(!approved){
               result = { error:'用户拒绝执行此操作', denied:true };
+              auditError = '用户拒绝执行此操作';
             }else{
+              /* 同意之后、执行之前做快照；非破坏性工具内部会直接跳过 */
+              safeBeforeTool(name, args, tool);
               try{ result = await tool.handler(args); }
               catch(err){ result = { error:redact(errorMessage(err)) }; }
-              if(interrupted()) throw abortError();
+              if(result && result.error) auditError = String(result.error);
             }
           }
           result = normalizeToolResult(result);
-          if(!result.error) rememberPreview(name, args, result);
+          if(result.error && !auditError) auditError = String(result.error);
           const ok = !result.error;
+          safeAfterTool(name, args, result, ok, auditError);
+          if(interrupted()) throw abortError();
+          if(!result.error) rememberPreview(name, args, result);
           emit('toolresult', { id, name, args, result, ok });
           state.messages.push({
             role: 'tool',

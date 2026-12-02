@@ -998,6 +998,21 @@ window.addEventListener('message', e => {
   } else if(d.type === 'paint'){
     const bt = S.tabs.find(x => x.kind === 'block' && x._frame && x._frame.contentWindow === e.source);
     if(bt) openBlockPaint(bt, d);
+  } else if(d.type === 'recolor'){
+    const bt = S.tabs.find(x => x.kind === 'block' && x._frame && x._frame.contentWindow === e.source);
+    if(!bt || !bt.payload || !bt.payload.id){ toast('找不到对应的方块标签，无法换色'); return; }
+    if(!findCardAnywhere(bt.payload.id)){ toast('找不到这张方块卡，可能已被删除'); return; }
+    const slotKey = typeof d.slot === 'string' ? d.slot : '';
+    if(!slotKey){ toast('没有找到要换色的材质'); return; }
+    /* 先落盘，保证换色工具读到的是刚导入/刚绘画的最新纹理 */
+    flushDirtyCardEditors(bt.payload.id, true);
+    const hit = findCardAnywhere(bt.payload.id);
+    const textures = hit && hit.card && hit.card.block && hit.card.block.textures;
+    if(!textures || !Object.prototype.hasOwnProperty.call(textures, slotKey)){
+      toast('材质「' + String(d.name || slotKey) + '」还没有纹理，无法换色');
+      return;
+    }
+    openRecolorTool(bt.payload.id, 'block:' + slotKey);
   } else if(d.type === 'thumb'){
     /* 预览窗口的默认视角大图：直接持久化到卡片，顺手把旧的小图升级掉 */
     if(pvFrame && pvCardId && e.source === pvFrame.contentWindow && d.data){
@@ -1195,7 +1210,8 @@ function injectEditorActions(fr, t){
       b.dataset.shell = act;
       b.title = act === 'save' ? (isPaint ? '把绘画结果应用回' + paintLabel + '材质' : '把编辑器里的内容写回这张卡')
         : act === 'color' ? '用当前画笔色打开色彩拓展'
-        : act === 'recolor' ? '打开一键换色，自动替换这张卡里的颜色'
+        : act === 'recolor' ? (isBlockPaint ? '先把当前绘画应用回方块，再打开一键换色'
+          : '打开一键换色，自动替换这张卡里的颜色')
         : act === 'library' ? '从仓库里选择一张已有纹理导入当前编辑器'
         : '丢弃修改，重新载入';
       b.addEventListener('click', () => {
@@ -1206,6 +1222,16 @@ function injectEditorActions(fr, t){
         }
         else if(act === 'recolor'){
           if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('recolor')){ toast('「一键换色」已在设置里关闭'); return; }
+          if(isBlockPaint){
+            const bp = t.payload.blockPaint;
+            const bt = S.tabs.find(x => x.id === bp.blockTab);
+            if(!bt || !bt.payload || !bt.payload.id){ toast('方块标签已经关闭，无法换色'); return; }
+            /* 先把当前绘画应用回方块，失败就保留绘画标签，避免静默丢画 */
+            if(!applyPaintToBlock(t, {close:false, silent:false})) return;
+            closeTab(t.id, true);
+            openRecolorTool(bt.payload.id, 'block:' + bp.slot);
+            return;
+          }
           let slot = null;
           if(t.kind === 'block'){
             try{
@@ -1220,7 +1246,7 @@ function injectEditorActions(fr, t){
       });
       return b;
     };
-    if(!isPaint && t.kind !== 'color' && t.payload && t.payload.id
+    if((!isPaint || isBlockPaint) && t.kind !== 'color' && t.payload && t.payload.id
       && (typeof PWExtensions === 'undefined' || PWExtensions.isEnabled('recolor'))){
       row.appendChild(mk('一键换色', '', 'recolor'));
     }
@@ -1243,16 +1269,12 @@ function injectEditorActions(fr, t){
         mb.appendChild(bm);
       }
     }
-    /* 参考图面板：从仓库选一张参考图 */
-    const rpImp = d.getElementById('rpImport');
-    if(rpImp && rpImp.parentElement && !rpImp.parentElement.querySelector('[data-shell="ref-lib"]')){
-      const br = d.createElement('button');
-      br.textContent = '仓库';
-      br.dataset.shell = 'ref-lib';
-      br.title = '从仓库选择一张纹理作为参考图';
-      br.style.flex = '0 0 auto';
-      br.addEventListener('click', () => openReferenceLibrary(fr));
-      rpImp.parentElement.insertBefore(br, rpImp.nextSibling);
+    /* 参考对照：从仓库选一张参考图 */
+    const ccRefLib = d.getElementById('ccRefLib');
+    if(ccRefLib && ccRefLib.dataset.shellBound !== '1'){
+      ccRefLib.dataset.shellBound = '1';
+      ccRefLib.title = '从仓库选择一张纹理作为参考图';
+      ccRefLib.addEventListener('click', () => openReferenceLibrary(fr));
     }
   }catch(e){}
 }

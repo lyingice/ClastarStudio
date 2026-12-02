@@ -35,7 +35,8 @@ const PWPlugins = (() => {
   /* editorPanels 允许挂载的编辑器（与 editors.js mountEditor 归一化后的 kind 一致） */
   const EDITOR_KINDS = ['ctex','tex','anim','block','composite','entity','color'];
   let officialCatalog = OFFICIAL.slice();
-  let installed = {};          // id -> { manifest, html, source, enabled, installedAt }
+  const MAX_VERSIONS = 3;
+  let installed = {};          // id -> { manifest, html, source, enabled, installedAt, versions? }
   const archives = new Map();
   let archiveSeq = 0;
   let centerPane = null;
@@ -51,9 +52,12 @@ const PWPlugins = (() => {
       }
     }catch(_){ installed = {}; }
   }
-  function save(){
+  function save(options){
     try{ localStorage.setItem(LS_KEY, JSON.stringify({ v:1, installed })); return true; }
-    catch(err){ toast('插件体积超出本地存储，安装失败'); return false; }
+    catch(err){
+      if(!(options && options.quiet)) toast('插件体积超出本地存储，安装失败');
+      return false;
+    }
   }
   function pluginOf(id){ return installed[id] || null; }
   function isEnabled(id){ const p = pluginOf(id); return !!(p && p.enabled !== false); }
@@ -237,26 +241,105 @@ const PWPlugins = (() => {
       '\n权限：' + (perms.length ? perms.join('、') : '无') + '\n' +
       '插件在独立沙箱中运行，只能通过宿主 API 访问仓库。';
   }
+  function normalizeVersions(list){
+    return (Array.isArray(list) ? list : [])
+      .filter(v => v && v.manifest && typeof v.html === 'string')
+      .slice(0, MAX_VERSIONS);
+  }
+  function buildEntry(manifest, html, source, old){
+    const entry = {
+      manifest, html, source:String(source || ''), enabled:true, installedAt:Date.now()
+    };
+    if(old){
+      entry.enabled = old.enabled !== false;
+      entry.versions = [
+        { manifest:old.manifest, html:old.html, installedAt:old.installedAt || Date.now() },
+        ...normalizeVersions(old.versions)
+      ].slice(0, MAX_VERSIONS);
+    }
+    return entry;
+  }
+  /* 真正落盘的安装逻辑：安装同 id 时把旧版本压入 entry.versions（最多 3 条）。
+     保存失败会恢复旧 entry，并在 throwOnFail 时抛出明确错误。 */
+  function commitInstall(manifest, html, source, options){
+    validateManifest(manifest);
+    if(typeof html !== 'string' || !html.trim()) throw new Error('插件 HTML 不能为空');
+    const old = installed[manifest.id] || null;
+    const entry = buildEntry(manifest, html, source, old);
+    installed[manifest.id] = entry;
+    if(!save({ quiet:!!(options && options.quietSave) })){
+      if(old) installed[manifest.id] = old;
+      else delete installed[manifest.id];
+      if(options && options.throwOnFail){
+        throw new Error('插件保存失败：浏览器本地存储空间不足，请清理扩展或减小插件体积');
+      }
+      return null;
+    }
+    refresh();
+    if(!options || options.notify !== false) toast('已安装扩展：' + manifest.name);
+    if(centerPane) renderCenter(centerPane);
+    return entry;
+  }
   function installPlugin(manifest, html, source){
     validateManifest(manifest);
     const old = installed[manifest.id];
-    const doInstall = () => {
-      const entry = {
-        manifest, html, source:String(source || ''), enabled:true, installedAt:Date.now()
-      };
-      if(old) entry.enabled = old.enabled !== false;
-      installed[manifest.id] = entry;
-      if(!save()){ delete installed[manifest.id]; return; }
-      refresh();
-      toast('已安装扩展：' + manifest.name);
-      if(centerPane) renderCenter(centerPane);
-    };
+    const doInstall = () => commitInstall(manifest, html, source);
     if(old){
       confirmDialog('更新扩展', '扩展「' + manifest.name + '」已经安装，是否覆盖安装？\n\n' + pluginSummary(manifest),
         '覆盖安装', doInstall);
     }else{
       confirmDialog('安装扩展', pluginSummary(manifest), '安装', doInstall);
     }
+  }
+  /* 供 AI 插件工坊 / 预览模态框使用：不弹二次确认，直接安装 */
+  function installLocal(manifest, html, source){
+    return commitInstall(manifest, html, source || 'AI 生成', { quietSave:true, throwOnFail:true });
+  }
+  function rollbackPlugin(id){
+    const cur = installed[id];
+    if(!cur) throw new Error('扩展不存在：' + id);
+    const versions = normalizeVersions(cur.versions);
+    if(!versions.length) throw new Error('扩展「' + (cur.manifest.name || id) + '」没有可回滚的历史版本');
+    const prev = versions[0];
+    const next = {
+      manifest:prev.manifest,
+      html:prev.html,
+      source:cur.source,
+      enabled:cur.enabled !== false,
+      installedAt:Date.now(),
+      versions:versions.slice(1)
+    };
+    installed[id] = next;
+    if(!save({ quiet:true })){
+      installed[id] = cur;
+      throw new Error('回滚失败：浏览器本地存储空间不足');
+    }
+    closePluginTabs(id);
+    refresh();
+    if(centerPane) renderCenter(centerPane);
+    toast('已回滚扩展：' + next.manifest.name + ' v' + next.manifest.version);
+    return {
+      ok:true, id, name:next.manifest.name, version:next.manifest.version,
+      remainingVersions:next.versions.length
+    };
+  }
+  function exportPlugin(id){
+    const p = pluginOf(id);
+    if(!p) throw new Error('扩展不存在：' + id);
+    const m = p.manifest || {};
+    const manifestText = JSON.stringify(m, null, 2);
+    const files = [
+      { name:'manifest.json', data:manifestText },
+      { name:'plugin.html', data:String(p.html || '') }
+    ];
+    const filename = PWArchive.safeName(
+      String(m.id || id) + '-' + String(m.version || '0') + '.zip', 'plugin.zip');
+    PWArchive.download(PWArchive.create(files), filename);
+    return {
+      ok:true, id:m.id || id, name:m.name || '', version:m.version || '',
+      filename, files:['manifest.json', 'plugin.html'],
+      bytes:manifestText.length + String(p.html || '').length
+    };
   }
   async function installFromManifestUrl(url, source){
     const absolute = new URL(url, location.href).href;
@@ -679,6 +762,60 @@ const PWPlugins = (() => {
     if(method === 'storage.set') return storageSet(t, params.value);
     throw new Error('未知 API：' + method);
   }
+  /* ---------------- AI 只读预览宿主 ----------------
+     预览 iframe 和正式插件一样是 opaque origin，但只开放只读 API。
+     写操作统一报「预览模式只读」，避免 AI 生成的草稿在预览阶段改仓库。 */
+  const PREVIEW_WRITE_METHODS = new Set([
+    'library.addCards', 'library.updateCard', 'create.editTexture', 'workspace.create',
+    'assets.syncTextures', 'storage.set', 'download', 'zip.create',
+    'structure.writeLitematic', 'plugins.openTool'
+  ]);
+  function previewNeed(manifest, permission){
+    const perms = (manifest && Array.isArray(manifest.permissions)) ? manifest.permissions : [];
+    if(perms.indexOf(permission) < 0) throw new Error('插件没有声明权限：' + permission);
+  }
+  function previewContext(manifest){
+    const m = manifest || {};
+    const ws = (typeof currentWS === 'function') ? currentWS() : null;
+    return {
+      plugin:{
+        id:String(m.id || 'preview'), name:String(m.name || '插件预览'),
+        version:String(m.version || ''), official:false
+      },
+      apiVersion:1,
+      theme:(typeof S !== 'undefined' ? S.theme : 'grass'),
+      workspace:ws ? { id:ws.id, name:ws.name } : null,
+      workspaces:(typeof WS !== 'undefined' && Array.isArray(WS))
+        ? WS.map(w => ({ id:w.id, name:w.name, count:(typeof cardCount === 'function' ? cardCount(w) : 0) }))
+        : [],
+      card:null,
+      preview:true
+    };
+  }
+  function previewApi(method, params, manifest){
+    params = params || {};
+    const m = (manifest && typeof manifest === 'object') ? manifest : {};
+    if(method === 'context.get') return previewContext(m);
+    if(method === 'toast'){ toast(String(params.message || '')); return true; }
+    if(method === 'log'){
+      console.log('[plugin-preview]', ...(Array.isArray(params.args) ? params.args : []));
+      return true;
+    }
+    if(method === 'library.list'){ previewNeed(m, 'library.read'); return listLibrary(); }
+    if(method === 'library.listCards'){ previewNeed(m, 'library.read'); return listCards(params); }
+    if(method === 'library.getCard'){ previewNeed(m, 'library.read'); return getCard(params.id); }
+    if(method === 'assets.fetchTextures'){
+      previewNeed(m, 'library.read');
+      if(typeof PWAssets === 'undefined' || !PWAssets.resolveTextures) return { textures:{} };
+      return Promise.resolve(PWAssets.resolveTextures(params.paths, params.refresh === true))
+        .then(textures => ({ textures }));
+    }
+    if(method === 'zip.read'){ previewNeed(m, 'zip.read'); return zipRead(params); }
+    if(method === 'zip.textBatch'){ previewNeed(m, 'zip.read'); return zipTextBatch(params); }
+    if(method === 'zip.dataURLs'){ previewNeed(m, 'zip.read'); return zipDataURLs(params); }
+    if(PREVIEW_WRITE_METHODS.has(method)) throw new Error('预览模式只读');
+    throw new Error('预览模式只读：预览宿主不支持 ' + String(method || ''));
+  }
   async function handleApi(t, d){
     const respond = (ok, result, error) => sendRaw(t, {
       __pwPluginHost:1, type:'api-result', requestId:d.requestId, ok, result, error:error || null
@@ -796,17 +933,26 @@ const PWPlugins = (() => {
     if(centerPane) renderCenter(centerPane);
     toast(on ? '已启用扩展：' + p.manifest.name : '已禁用扩展：' + p.manifest.name);
   }
-  function remove(id){
+  function remove(id, options){
     const p = pluginOf(id);
-    if(!p) return;
-    confirmDialog('卸载扩展', '确定卸载「' + p.manifest.name + '」？不会删除插件导入的仓库内容。', '卸载', () => {
+    if(!p) return { ok:false, error:'扩展不存在：' + id };
+    const doRemove = () => {
       delete installed[id];
-      save();
+      if(!save({ quiet:true })){
+        installed[id] = p;
+        toast('卸载失败：浏览器本地存储不可用');
+        return { ok:false, error:'卸载失败：浏览器本地存储不可用' };
+      }
       closePluginTabs(id);
       refresh();
       if(centerPane) renderCenter(centerPane);
       toast('已卸载扩展');
-    });
+      return { ok:true, id, name:(p.manifest && p.manifest.name) || id };
+    };
+    /* AI 工具已经走过 destructive 同意，可直接卸载；普通 UI 仍弹确认框 */
+    if(options && options.confirm === false) return doRemove();
+    confirmDialog('卸载扩展', '确定卸载「' + p.manifest.name + '」？不会删除插件导入的仓库内容。', '卸载', doRemove);
+    return { ok:true, id, requiresConfirm:true };
   }
   function installOfficial(id){
     const item = officialCatalog.find(x => x.id === id);
@@ -870,9 +1016,7 @@ const PWPlugins = (() => {
         if(String(manifest.version) === String(old.manifest && old.manifest.version || '')) continue;
         const entryUrl = new URL(manifest.entry, manifestUrl).href;
         const html = await fetchText(entryUrl);
-        installed[item.id] = { manifest, html, source:item.source, enabled:old.enabled !== false, installedAt:Date.now() };
-        save();
-        refresh();
+        commitInstall(manifest, html, item.source, { quietSave:true, notify:false });
         if(centerPane && centerPane.isConnected) renderCenter(centerPane);
       }catch(_){}
     }
@@ -911,7 +1055,8 @@ const PWPlugins = (() => {
     init, list, tools, tool, pluginOf, isEnabled, openTool,
     openPluginCenter, mountCenter, mount, settingsRowHTML,
     installFromUrl, installFromManifestUrl, installFromZipBlob,
-    setEnabled, remove, refresh,
+    installLocal, rollbackPlugin, previewApi, exportPlugin,
+    setEnabled, remove, refresh, injectCSP,
     editorPanels, editorPanelOf, panelHTML, validateEditorPanels
   };
 })();

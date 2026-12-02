@@ -1,5 +1,5 @@
 /* 像素工坊 PWA：离线缓存。发布新版本时把 CACHE 的版本号一起改掉。 */
-const CACHE = 'pixel-workshop-v1.1.1';
+const CACHE = 'pixel-workshop-v1.1.2';
 const ASSETS = [
   './src/vendor/three.min.js',
   './src/shell/structure-nbt.js',
@@ -41,6 +41,11 @@ const ASSETS = [
   './src/shell/agent-texture.js',
   './src/shell/agent-model.js',
   './src/shell/agent.js',
+  './src/shell/agent-actions.js',
+  './src/shell/agent-context.js',
+  './src/shell/agent-import.js',
+  './src/shell/agent-project.js',
+  './src/shell/agent-plugins.js',
   './src/shell/agent-ui.js',
   './src/shell/dsh-bridge.js',
   './src/shell/tutorial.js',

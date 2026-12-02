@@ -238,8 +238,8 @@ const PWModels = (() => {
   }
   async function importFiles(files, targetSetId){
     const list = [...(files || [])].filter(f => f && (/\.bbmodel$/i.test(f.name) || /\.json$/i.test(f.name) || /json/i.test(f.type || '')));
-    if(!list.length){ toast('请选择 .bbmodel 文件'); return; }
-    if(targetSetId && !setById(targetSetId)){ toast('模型集不存在'); return; }
+    if(!list.length){ toast('请选择 .bbmodel 文件'); return { ok:0, fail:0, lastId:null }; }
+    if(targetSetId && !setById(targetSetId)){ toast('模型集不存在'); return { ok:0, fail:0, lastId:null }; }
     showBusy(true, targetSetId ? '正在添加部件…' : '正在导入模型…');
     let ok = 0, fail = 0, lastId = null;
     try{
@@ -280,6 +280,7 @@ const PWModels = (() => {
     toast(fail
       ? `模型库：成功 ${ok}，失败 ${fail}${ok ? '' : '（查看控制台了解原因）'}`
       : `模型库：已导入 ${ok} 个${targetSetId ? '部件' : '模型'}`);
+    return { ok, fail, lastId };
   }
   async function addPartFiles(files){
     const target = pendingTarget;

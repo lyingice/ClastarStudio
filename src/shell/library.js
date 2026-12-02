@@ -657,7 +657,14 @@ function makeThumbDataURL(src, srcW, srcH){
 
 function createCardFromImageElement(fileName, img, opts){
   opts = opts || {};
-  if(!currentWS()){ toast('先新建一个工作区'); return null; }
+  let ws = null;
+  if(opts.workspaceId){
+    ws = WS.find(w => w.id === opts.workspaceId && !w.assetLibrary) || null;
+    if(!ws) throw new Error('找不到目标工作区：' + opts.workspaceId);
+  }else{
+    ws = currentWS();
+    if(!ws){ toast('先新建一个工作区'); return null; }
+  }
   const iw = img.naturalWidth || img.width || 16;
   const ih = img.naturalHeight || img.height || 16;
   const mcmeta = parseTextureMcmeta(opts.mcmeta);
@@ -687,13 +694,23 @@ function createCardFromImageElement(fileName, img, opts){
     thumb, full
   };
   if(mcmeta) card.mcmeta = mcmeta;
-  if(!cats().length) cats().push({ id: uidWs(), name: '默认', open: true, cards: [] });
-  cats()[0].cards.unshift(card);
+  let cat = opts.categoryId ? ws.cats.find(c => c.id === opts.categoryId) : null;
+  if(!cat) cat = ws.cats[0];
+  if(!cat){
+    cat = { id: uidWs(), name: '默认', open: true, cards: [] };
+    ws.cats.push(cat);
+  }
+  cat.cards.unshift(card);
+  if((!opts.stayCurrent || opts.openEdit) && S.wsId !== ws.id){
+    S.wsId = ws.id;
+    S.sel = null;
+  }
   if(!opts.stayCurrent){
     S.folder = null; S.query = '';
   }
   saveData();
-  if($('#catList')) refreshList();
+  if(S.wsId === ws.id && $('#catList')) refreshList();
+  else renderWorkspaces();
   if(opts.openEdit){
     touchRecent(card);
     newTab(card.anim ? 'anim' : 'tex', card.name, card);

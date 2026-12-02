@@ -48,7 +48,17 @@
     model_export_part: '导出 .bbmodel',
     model_export_set: '导出模型集',
     model_export_library: '备份模型库',
-    model_open_blockbench: '在 Blockbench 打开'
+    model_open_blockbench: '在 Blockbench 打开',
+    context_get: '读取项目上下文',
+    project_overview: '项目概览',
+    index_search: '搜索项目索引',
+    index_stats: '索引统计',
+    undo_last_action: '撤销上次操作',
+    audit_log: '操作审计',
+    plugin_sdk_read: '读取插件 SDK',
+    plugin_draft: '校验插件草稿',
+    plugin_preview: '预览插件',
+    plugin_install: '安装插件'
   };
   const DESTRUCTIVE_HINTS = {
     save_texture: '会把预览图写回仓库，并覆盖原纹理。',
@@ -104,7 +114,9 @@
     return providerList().find(p => p.id === id) || null;
   }
   function toolLabel(name){
-    return TOOL_LABELS[name] || String(name || '工具');
+    if(TOOL_LABELS[name]) return TOOL_LABELS[name];
+    const fallback = String(name == null ? '' : name).replace(/_/g, ' ').trim();
+    return fallback || '工具';
   }
   function imageURL(value){
     return typeof value === 'string' && /^data:image\//i.test(value) ? value : '';
