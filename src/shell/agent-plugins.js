@@ -11,7 +11,7 @@
   'use strict';
 
   const MAX_DRAFTS = 20;
-  const MAX_MANIFEST_BYTES = 32 * 1024;
+  const MAX_MANIFEST_BYTES = 128 * 1024;
   const MAX_HTML_BYTES = 512 * 1024;
   const SDK_MAX_TEXT = 1200;
   const ALLOWED_PERMISSIONS = ['library.read', 'library.write', 'zip.read', 'download', 'network'];
@@ -112,6 +112,7 @@
     let permissions = [];
     let toolsCount = 0;
     let panelsCount = 0;
+    let profilesCount = 0;
     let manifestSize = 0;
     let htmlSize = 0;
 
@@ -122,7 +123,7 @@
       if(raw === null) errors.push('manifest 无法序列化为 JSON');
       else{
         manifestSize = byteSize(JSON.stringify(manifest));
-        if(manifestSize >= MAX_MANIFEST_BYTES) errors.push('manifest JSON 必须小于 32KB');
+        if(manifestSize >= MAX_MANIFEST_BYTES) errors.push('manifest JSON 必须小于 128KB');
       }
 
       if(typeof manifest.id !== 'string' || !PLUGIN_ID_RE.test(manifest.id)){
@@ -207,9 +208,29 @@
         }
       }
 
+      if(manifest.entityProfiles !== undefined && manifest.entityProfiles !== null){
+        if(!Array.isArray(manifest.entityProfiles)){
+          errors.push('entityProfiles 必须是数组');
+        }else{
+          profilesCount = manifest.entityProfiles.length;
+          if(profilesCount > 20) errors.push('entityProfiles 最多 20 个');
+          const validator = (typeof window !== 'undefined' && window.PWEntityProfiles) ? window.PWEntityProfiles : null;
+          if(!validator || typeof validator.validateProfiles !== 'function'){
+            errors.push('实体类型扩展模块未加载，无法校验 entityProfiles');
+          }else{
+            const result = validator.validateProfiles(manifest.entityProfiles, String(manifest.id || 'plugin'));
+            result.errors.forEach(err => errors.push(err));
+            result.profiles.forEach(profile => {
+              if(profile.model && profile.model.parts && profile.model.parts.length > 32)
+                warnings.push('实体类型 ' + profile.id + ' 的模型部件较多，预览可能变慢');
+            });
+          }
+        }
+      }
+
       if(manifest.official === true) warnings.push('AI 生成的插件不建议声明 official');
-      if(toolsCount === 0 && panelsCount === 0) warnings.push('没有声明 tools 或 editorPanels，安装后没有入口');
-      if(manifestSize > 24 * 1024) warnings.push('manifest 接近 32KB 上限');
+      if(toolsCount === 0 && panelsCount === 0 && profilesCount === 0) warnings.push('没有声明 tools、editorPanels 或 entityProfiles，安装后没有入口');
+      if(manifestSize > 96 * 1024) warnings.push('manifest 接近 128KB 上限');
     }
 
     if(typeof html !== 'string'){
@@ -237,7 +258,8 @@
       size:htmlSize,
       manifestSize,
       toolsCount,
-      panelsCount
+      panelsCount,
+      profilesCount
     };
   }
 
@@ -249,10 +271,10 @@
         '插件工坊生成「manifest + 单文件 HTML」插件。推荐流程：逐节阅读 SDK → plugin_draft 提交草稿 → ' +
         'plugin_preview 只读预览 → plugin_install 安装 → 用 plugin_list_installed / plugin_rollback / ' +
         'plugin_remove / plugin_export 管理。\n' +
-        '限制：manifest JSON 必须小于 32KB；HTML 不超过 512KB 且必须包含 <html 或 <script>。' +
+        '限制：manifest JSON 必须小于 128KB；HTML 不超过 512KB 且必须包含 <html 或 <script>。' +
         '插件运行在 sandbox iframe 中，只能通过 parent.postMessage 与宿主握手，不能直接访问主页面、' +
         '本地存储、网络或加载外部脚本。预览宿主只读，写 API 一律返回「预览模式只读」。\n' +
-        '建议阅读顺序：manifest → permissions → api → html-skeleton → examples → security。'
+        '建议阅读顺序：manifest → permissions → api → entity-profiles → html-skeleton → examples → security。'
     },
     manifest: {
       next:'permissions',
@@ -262,9 +284,11 @@
         '- name：插件显示名。\n' +
         '- version：版本号，建议字符串，例如 1.0.0。\n' +
         '- entry：入口文件名，通常为 plugin.html；HTML 通过 plugin_draft 的 html 参数单独提交。\n' +
-        '可选字段：apiVersion（固定 1）、description、icon、author、permissions、tools、editorPanels、vendor。\n' +
+        '可选字段：apiVersion（固定 1）、description、icon、author、permissions、tools、editorPanels、' +
+        'entityProfiles、vendor。\n' +
         '工具条目：tools 数组，每项至少 {id, name}，可加 title/icon/description。\n' +
         '编辑面板：editorPanels 数组，每项至少 {id, title}；editors 可选 ctex/tex/anim/block/composite/entity/color。\n' +
+        '实体类型：entityProfiles 数组，项结构见 entity-profiles 章节；也可在运行时注册。\n' +
         'vendor 可写 ["three"] 使用宿主内置 three.js。\n' +
         '最小结构：{id:"my-plugin",name:"我的插件",version:"1.0.0",apiVersion:1,entry:"plugin.html",' +
         'permissions:["library.read"],tools:[{id:"main",name:"主工具"}]}'
@@ -273,9 +297,10 @@
       next:'api',
       text:
         '权限必须从白名单选择，由宿主强制执行：\n' +
-        '- library.read：读取工作区、卡片和素材纹理（library.list / listCards / getCard / assets.fetchTextures）。\n' +
-        '- library.write：写工作区、更新卡片、创建纹理编辑（addCards / updateCard / create.editTexture / ' +
-        'workspace.create / assets.syncTextures）。\n' +
+        '- library.read：读取工作区、卡片和素材纹理（library.list / listCards / getCard / assets.fetchTextures / ' +
+        'entity.listProfiles）。\n' +
+        '- library.write：写工作区、更新卡片、创建纹理编辑、注册实体类型（addCards / updateCard / create.editTexture / ' +
+        'workspace.create / assets.syncTextures / entity.registerProfile / entity.removeProfile）。\n' +
         '- zip.read：通过宿主读取 ZIP/jar（zip.read / zip.textBatch / zip.dataURLs）。\n' +
         '- download：通过宿主保存文件或打包 ZIP（download / zip.create / structure.writeLitematic）。\n' +
         '- network：允许宿主 net.fetch 发起网络请求；插件自身仍禁止 fetch、XMLHttpRequest、WebSocket、' +
@@ -283,7 +308,7 @@
         '不要声明用不到的权限。预览模式只允许只读方法，写方法返回「预览模式只读」。'
     },
     api: {
-      next:'html-skeleton',
+      next:'entity-profiles',
       text:
         '握手消息（全部带 __pwPluginHost:1）：\n' +
         '1) 插件→宿主：{type:"ready"}。\n' +
@@ -291,13 +316,29 @@
         '3) 插件→宿主：{type:"api",requestId,method,params}。\n' +
         '4) 宿主→插件：{type:"api-result",requestId,ok,result,error}，按 requestId 匹配 Promise。\n' +
         '只读 API：context.get；toast；log；library.list；library.listCards；library.getCard；' +
-        'assets.fetchTextures；zip.read；zip.textBatch；zip.dataURLs；storage.get。\n' +
+        'assets.fetchTextures；zip.read；zip.textBatch；zip.dataURLs；entity.listProfiles；storage.get。\n' +
         '写 API：library.addCards；library.updateCard；create.editTexture；workspace.create；' +
-        'assets.syncTextures；storage.set。\n' +
+        'assets.syncTextures；entity.registerProfile；entity.removeProfile；storage.set。\n' +
         '其他：plugins.openTool；assets.openLibrary；download；zip.create；structure.writeLitematic；' +
         'net.fetch（需 network）。\n' +
         '预览宿主支持 context.get/toast/log/library.list/library.listCards/library.getCard/' +
-        'assets.fetchTextures/zip.*，其余方法会被拒绝。'
+        'assets.fetchTextures/entity.listProfiles/zip.*，其余方法会被拒绝。'
+    },
+    'entity-profiles': {
+      next:'html-skeleton',
+      text:
+        'manifest.entityProfiles 数组用于注册实体类型（最多 20 个，每个 profile <256KB）：\n' +
+        '每项：{id,name,badge?,hint?,textureSize:[w,h],slots:[{key,name,desc?,path?}],model:{parts:[...]}}。\n' +
+        'id 不带冒号时自动加 pluginId: 前缀；带冒号时前缀必须与所属插件 id 一致。\n' +
+        'slots 最多 16 个，同一 profile 共用纹理尺寸；slot.path 是资源包导出路径模板，可用 ' +
+        '{ns}/{name}/{slot}/{profile}，不填时回退到通用 equipment 路径。\n' +
+        'part：{id?,pivot?[x,y,z],rotation?[x,y,z],boxes:[...]}；rotation 为角度制，绕 pivot。\n' +
+        'box：{from:[x,y,z],to:[x,y,z],slot?,uv?:[u,v],inflate?,faces?}；坐标是模型绝对坐标。\n' +
+        'box.uv 用标准 cube UV；faces.{north,south,east,west,up,down} 可写 UV 数组或 {uv,slot}，用于多材质。\n' +
+        '最多 64 parts / 1024 boxes。运行时 call("entity.registerProfile",{profile,persist?}) 需 library.write；' +
+        'call("entity.listProfiles") 返回 {profiles}；call("entity.removeProfile",{id}) 删除。\n' +
+        '最小例：{id:"void_beast",name:"虚空兽",textureSize:[64,64],slots:[{key:"body",name:"身体"}],' +
+        'model:{parts:[{id:"body",boxes:[{from:[-4,0,-2],to:[4,12,2],slot:"body",uv:[0,0]}]}]}}'
     },
     'html-skeleton': {
       next:'examples',
@@ -329,13 +370,13 @@
         'sessionStorage、eval(、new Function、WebSocket、XMLHttpRequest、fetch(、import(、<script src=、' +
         'window.open。允许 parent.postMessage。\n' +
         '不要在 HTML 注释或界面文案里写出这些词，扫描同样会命中。\n' +
-        '其他限制：manifest < 32KB；HTML <= 512KB；不得读写 cookie/本地存储；不得加载外部脚本；' +
+        '其他限制：manifest < 128KB；HTML <= 512KB；不得读写 cookie/本地存储；不得加载外部脚本；' +
         '网络只能走宿主 net.fetch 且声明 network；文件保存走 download 或 zip.create。\n' +
         '预览是只读的，写操作会返回「预览模式只读」；安装后按 manifest 权限执行。\n' +
         '所有 API 调用都要带 requestId 并处理 api-result，不要假设宿主同步返回。'
     }
   };
-  const SDK_ORDER = ['overview', 'manifest', 'permissions', 'api', 'html-skeleton', 'examples', 'security'];
+  const SDK_ORDER = ['overview', 'manifest', 'permissions', 'api', 'entity-profiles', 'html-skeleton', 'examples', 'security'];
 
   function sdkRead(section){
     const raw = String(section == null ? '' : section).trim();
@@ -611,7 +652,7 @@
 
     agent.registerTool({
       name:'plugin_draft',
-      description:'校验 AI 生成的插件 manifest 和单文件 HTML，成功后保存为内存草稿。校验失败返回 {ok:false,errors}；成功返回 draftId、摘要、权限、警告和体积，不回传 HTML。',
+      description:'校验 AI 生成的插件 manifest 和单文件 HTML，成功后保存为内存草稿。支持 entityProfiles 实体类型扩展。校验失败返回 {ok:false,errors}；成功返回 draftId、摘要、权限、警告、体积和 profilesCount，不回传 HTML。',
       parameters:{
         type:'object',
         properties:{
@@ -635,7 +676,8 @@
           permissions:check.permissions,
           warnings:check.warnings,
           size:check.size,
-          manifestSize:check.manifestSize
+          manifestSize:check.manifestSize,
+          profilesCount:check.profilesCount || 0
         };
       }
     });
@@ -675,7 +717,7 @@
 
     agent.registerTool({
       name:'plugin_list_installed',
-      description:'列出已安装插件摘要：id/name/version/enabled/source/tools/panels。不返回 HTML。',
+      description:'列出已安装插件摘要：id/name/version/enabled/source/tools/panels/entityProfiles。不返回 HTML。',
       parameters:{ type:'object', properties:{} },
       handler(){
         const plugins = getPlugins();
@@ -696,6 +738,9 @@
               })),
               panels:(Array.isArray(m.editorPanels) ? m.editorPanels : []).map(pn => ({
                 id:capText(pn && pn.id, 120), title:capText(pn && (pn.title || pn.id), 120)
+              })),
+              entityProfiles:(Array.isArray(m.entityProfiles) ? m.entityProfiles : []).map(pn => ({
+                id:capText(pn && pn.id, 120), name:capText(pn && (pn.name || pn.id), 120)
               }))
             };
           })

@@ -118,6 +118,11 @@ const PWPack = (() => {
     });
   }
 
+  function slotPath(template, vars){
+    return String(template || '').replace(/\{(ns|name|slot|profile)\}/g, (m, key) => {
+      return vars[key] == null ? '' : String(vars[key]);
+    });
+  }
   function armorPaths(c, ns, opts){
     const arm = c.armor || {};
     const profile = arm.profile || 'humanoid';
@@ -140,8 +145,28 @@ const PWPack = (() => {
         out.push({path:'assets/' + ns + '/textures/models/armor/' + name + '_layer_2.png', url:textures.layer2});
       return out;
     }
+    /* 插件实体类型：slot.path 可声明导出模板，未声明时用通用装备路径 */
+    const def = (typeof PWEntityProfiles !== 'undefined' && PWEntityProfiles.get)
+      ? PWEntityProfiles.get(profile) : null;
+    if(def){
+      const tail = PWArchive.slug(String(profile).split(':').pop(), 'entity');
+      def.slots.forEach(slot => {
+        const fallback = slot.path
+          ? slotPath(slot.path, { ns, name, slot:slot.key, profile })
+          : 'assets/' + ns + '/textures/entity/equipment/' + tail + '/' + name + '_' + slot.key + '.png';
+        add(slot.key, fallback);
+      });
+      return out;
+    }
     const equip = PROFILE_EQUIP[profile];
     if(equip && equip.body) add('body', 'assets/' + ns + '/textures/entity/equipment/' + equip.body + '/' + name + '.png');
+    /* 插件已卸载但卡片还在：至少把残留纹理导出到通用路径，不静默丢弃 */
+    if(!equip){
+      const tail = PWArchive.slug(String(profile).split(':').pop(), 'entity');
+      Object.keys(textures).forEach(slot => {
+        add(slot, 'assets/' + ns + '/textures/entity/equipment/' + tail + '/' + name + '_' + slot + '.png');
+      });
+    }
     return out;
   }
 

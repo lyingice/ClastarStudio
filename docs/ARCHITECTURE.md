@@ -51,7 +51,8 @@ workspace[]
       ├─ id / name
       └─ cards[]
           ├─ id / name / badge / meta
-          ├─ thumb / full          16×16 缩略图与原始 PNG data URL
+          ├─ thumb / full          自适应缩略图（16–128px）与原始 PNG data URL
+          ├─ thumbW / thumbH       缩略图边长，用于判断是否需要回退到原图
           ├─ block / armor / composite / ctex
           ├─ create                机械动力等插件方块族元数据
           ├─ anim / mcmeta
@@ -148,6 +149,19 @@ PWExtensions.register({
 - 插件通过 `postMessage` 调用宿主 API：仓库读写、ZIP 读取、下载、插件存储
 - 禁用插件会关闭对应工具页；卸载不删除已导入的卡片
 - 官方可选插件位于 `plugins/`；机械动力扩展使用 `create` 卡片字段保存方块族、槽位、CT grid、状态和原始路径
+
+### 插件实体类型（entityProfiles）
+
+插件可以给实体编辑器增加新的实体类型，不依赖 CEM 坐标约定：
+
+- `manifest.entityProfiles` 静态声明，或插件运行时调用 `entity.registerProfile` 动态注册
+- profile：`id` / `name` / `textureSize` / `slots` / `model`；`id` 不带冒号时自动加 `pluginId:` 前缀，带冒号时前缀必须与所属插件 id 一致；`slots[].key` 使用小写标识符，同一 profile 共用纹理尺寸
+- model：`parts` → `boxes`，box 使用 `from` / `to` / `slot` / `uv` / `faces` / `inflate`；part 的 `pivot` 是模型绝对坐标，`rotation` 为角度制
+- `box.uv` 是标准 cube UV 起点 `[u,v]`；`faces` 可给单面 UV `[u1,v1,u2,v2]` 和槽位，用于多材质
+- `slots[].path` 可声明资源包导出路径模板，支持 `{ns}` / `{name}` / `{slot}` / `{profile}`；未声明时回退到 `assets/<ns>/textures/entity/equipment/<profile>/...`
+- 宿主通过 `PWEntityProfiles` 校验、持久化和下发到实体编辑器；卡片仍保存在 `armor.profile` / `armor.textures`（槽位 → dataURL）
+- 运行时 API：`entity.listProfiles`（读）、`entity.registerProfile` / `entity.removeProfile`（写，需 `library.write`）
+- `library.addCards` / `library.updateCard` 支持 `armor` 与 `pluginData` 落库；`pluginData` 上限 256KB
 
 ## 安全边界
 

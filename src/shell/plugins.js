@@ -209,6 +209,13 @@ const PWPlugins = (() => {
     if(m.tools && !Array.isArray(m.tools)) throw new Error('tools 必须是数组');
     (m.tools || []).forEach(t => { if(!t.id || !t.name) throw new Error('工具缺少 id / name'); });
     validateEditorPanels(m);
+    if(m.entityProfiles != null){
+      if(typeof PWEntityProfiles === 'undefined' || typeof PWEntityProfiles.validateProfiles !== 'function'){
+        throw new Error('实体类型扩展模块未加载');
+      }
+      const result = PWEntityProfiles.validateProfiles(m.entityProfiles, m.id);
+      if(!result.ok) throw new Error(result.errors.join('；'));
+    }
     return true;
   }
   function validateEditorPanels(m){
@@ -238,7 +245,8 @@ const PWPlugins = (() => {
     return '扩展：' + m.name + ' v' + m.version + '\n' +
       '来源标签：' + (m.official ? '官方可选' : '第三方') + '\n' +
       (m.description ? m.description + '\n' : '') +
-      '\n权限：' + (perms.length ? perms.join('、') : '无') + '\n' +
+      '\n权限：' + (perms.length ? perms.join('、') : '无') +
+      '\n实体类型：' + ((m.entityProfiles && m.entityProfiles.length) || 0) + ' 个\n' +
       '插件在独立沙箱中运行，只能通过宿主 API 访问仓库。';
   }
   function normalizeVersions(list){
@@ -557,6 +565,12 @@ const PWPlugins = (() => {
     if(params.meta) c.meta = params.meta;
     if(c.create && Array.isArray(params.slots)) c.create.slots = params.slots;
     if(c.create && Array.isArray(params.branches)) c.create.branches = params.branches;
+    if(params.armor && typeof params.armor === 'object') c.armor = params.armor;
+    if(params.pluginData && typeof params.pluginData === 'object'){
+      const size = JSON.stringify(params.pluginData).length;
+      if(size > 256 * 1024) throw new Error('pluginData 超过 256KB');
+      c.pluginData = params.pluginData;
+    }
     c.updatedAt = Date.now();
     saveData();
     renderWorkspaces();
@@ -694,6 +708,21 @@ const PWPlugins = (() => {
     if(method === 'library.getCard'){ need(p, 'library.read'); return getCard(params.id); }
     if(method === 'library.addCards'){ need(p, 'library.write'); return addCards(params); }
     if(method === 'library.updateCard'){ need(p, 'library.write'); return updateCard(params); }
+    if(method === 'entity.listProfiles'){
+      need(p, 'library.read');
+      if(typeof PWEntityProfiles === 'undefined') throw new Error('实体类型扩展模块未加载');
+      return { profiles:PWEntityProfiles.list() };
+    }
+    if(method === 'entity.registerProfile'){
+      need(p, 'library.write');
+      if(typeof PWEntityProfiles === 'undefined') throw new Error('实体类型扩展模块未加载');
+      return PWEntityProfiles.register(params.profile, p.manifest.id, { persist:params.persist !== false });
+    }
+    if(method === 'entity.removeProfile'){
+      need(p, 'library.write');
+      if(typeof PWEntityProfiles === 'undefined') throw new Error('实体类型扩展模块未加载');
+      return { ok:PWEntityProfiles.remove(params.id, p.manifest.id) };
+    }
     if(method === 'create.editTexture'){
       need(p, 'library.write');
       if(typeof openCreatePaint !== 'function') throw new Error('画布编辑接口不可用');
@@ -766,7 +795,8 @@ const PWPlugins = (() => {
      预览 iframe 和正式插件一样是 opaque origin，但只开放只读 API。
      写操作统一报「预览模式只读」，避免 AI 生成的草稿在预览阶段改仓库。 */
   const PREVIEW_WRITE_METHODS = new Set([
-    'library.addCards', 'library.updateCard', 'create.editTexture', 'workspace.create',
+    'library.addCards', 'library.updateCard', 'entity.registerProfile', 'entity.removeProfile',
+    'create.editTexture', 'workspace.create',
     'assets.syncTextures', 'storage.set', 'download', 'zip.create',
     'structure.writeLitematic', 'plugins.openTool'
   ]);
@@ -804,6 +834,11 @@ const PWPlugins = (() => {
     if(method === 'library.list'){ previewNeed(m, 'library.read'); return listLibrary(); }
     if(method === 'library.listCards'){ previewNeed(m, 'library.read'); return listCards(params); }
     if(method === 'library.getCard'){ previewNeed(m, 'library.read'); return getCard(params.id); }
+    if(method === 'entity.listProfiles'){
+      previewNeed(m, 'library.read');
+      if(typeof PWEntityProfiles === 'undefined') return { profiles:[] };
+      return { profiles:PWEntityProfiles.list() };
+    }
     if(method === 'assets.fetchTextures'){
       previewNeed(m, 'library.read');
       if(typeof PWAssets === 'undefined' || !PWAssets.resolveTextures) return { textures:{} };
@@ -1057,6 +1092,6 @@ const PWPlugins = (() => {
     installFromUrl, installFromManifestUrl, installFromZipBlob,
     installLocal, rollbackPlugin, previewApi, exportPlugin,
     setEnabled, remove, refresh, injectCSP,
-    editorPanels, editorPanelOf, panelHTML, validateEditorPanels
+    editorPanels, editorPanelOf, panelHTML, validateEditorPanels, validateManifest
   };
 })();

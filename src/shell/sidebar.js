@@ -224,7 +224,7 @@ function renderQuickRail(){
       const hit = findCardAnywhere(rec.cardId);
       if(!hit) return;
       const c = hit.card;
-      const thumb = c.thumb || (typeof cardImage === 'function' ? cardImage(c) : null);
+      const thumb = (typeof texturePreviewSource === 'function' ? texturePreviewSource(c) : null) || c.thumb || (typeof cardImage === 'function' ? cardImage(c) : null);
       rows.push(`<button type="button" class="quick-recent-item" data-quick-card="${esc(c.id)}" title="${esc(c.name)}">
         <span class="quick-recent-thumb">${thumb ? texturePreviewHTML(c, thumb, {lazy:true}) : '▦'}</span>
         <span class="quick-recent-info"><b>${esc(c.name)}</b><span>${esc(hit.ws.name)} · ${esc(c.badge || '内容')}</span></span>

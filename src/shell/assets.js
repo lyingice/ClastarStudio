@@ -301,7 +301,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
           const anim=isTextureAnimation(c)?'<i class="as-badge anim">动画</i>':'';
           const fav=r.favorite?'<i class="as-badge fav">★</i>':'';
           return `<button class="as-card${state.selected===c.id?' on':''}" data-asset="${c.id}" title="${esc(c.name+' · '+(r.namespace||'local')+'/'+(r.path||''))}">
-            <span class="as-thumb">${texturePreviewHTML(c, undefined, {lazy:true})}</span>
+            <span class="as-thumb">${texturePreviewHTML(c, c.thumb || c.full, {lazy:true})}</span>
             <span class="as-name">${esc(c.name)}</span>
             <span class="as-meta">${esc(r.namespace||'local')} · ${esc(CAT_LABEL[r.category]||r.category||'其他')}</span>
             ${anim}${fav}
@@ -442,12 +442,13 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
           const mcmeta=metaMap.get(path)||null;
           const size=textureFrameSize(im.naturalWidth, im.naturalHeight, mcmeta || {});
           const rec=encodeImage(im, size.frames > 1 ? Infinity : 256);
+          const ti=size.frames > 1 ? makeThumbInfo(im,size.w,size.h) : null;
           const card={
             id:'a'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),
             name:path.split('/').pop().replace(/\.png$/i,''),
             meta:`${texturePreviewLabel(size)} · ${cls.namespace} · ${CAT_LABEL[cls.category]||cls.category}`,
             badge:size?.frames>1?'动画':'素材', anim:size?.frames>1, type:'item',
-            thumb:size?.frames>1?makeThumbDataURL(im,size.w,size.h):rec.thumb, full:rec.full,
+            thumb:ti?ti.url:rec.thumb, thumbW:ti?ti.w:rec.thumbW, thumbH:ti?ti.h:rec.thumbH, full:rec.full,
             ref:{namespace:cls.namespace,path,category:cls.category,group:cls.group,source:file.name,width:rec.w,height:rec.h,addedAt:Date.now(),favorite:false,mcmeta}
           };
           if(size) card.texSize=size;
@@ -494,17 +495,12 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
   }
   function encodeImage(im,cap){
     const w=im.naturalWidth||im.width, h=im.naturalHeight||im.height;
-    const tcap=96;
-    const ts=Math.min(1, tcap/Math.max(w,h));
-    const tw=Math.max(1,Math.round(w*ts)), th=Math.max(1,Math.round(h*ts));
-    const tc=document.createElement('canvas'); tc.width=tw; tc.height=th;
-    const tg=tc.getContext('2d'); tg.imageSmoothingEnabled=false; tg.drawImage(im,0,0,tw,th);
-    const thumb=tc.toDataURL('image/png');
+    const thumb=makeThumbInfo(im,w,h);
     const sc=Math.min(1, cap/Math.max(w,h));
     const fc=document.createElement('canvas');
     fc.width=Math.max(1,Math.round(w*sc)); fc.height=Math.max(1,Math.round(h*sc));
     const fg=fc.getContext('2d'); fg.imageSmoothingEnabled=false; fg.drawImage(im,0,0,fc.width,fc.height);
-    return {thumb,full:fc.toDataURL('image/png'),w,h};
+    return {thumb:thumb.url,thumbW:thumb.w,thumbH:thumb.h,full:fc.toDataURL('image/png'),w,h};
   }
   function showImport(on,msg){
     if(!page) return;
@@ -574,7 +570,10 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         const im=await imageOfBlob(await res.blob());
         const size=cardTextureFrameSize(c, im.naturalWidth, im.naturalHeight);
         const rec=encodeImage(im,size.frames > 1 ? Infinity : 256);
-        copy.thumb=size.frames > 1 ? makeThumbDataURL(im, size.w, size.h) : rec.thumb;
+        const ti=size.frames > 1 ? makeThumbInfo(im, size.w, size.h) : null;
+        copy.thumb=ti ? ti.url : rec.thumb;
+        copy.thumbW=ti ? ti.w : rec.thumbW;
+        copy.thumbH=ti ? ti.h : rec.thumbH;
         copy.full=rec.full;
         copy.ref.width=rec.w; copy.ref.height=rec.h;
         if(size.frames > 1){
@@ -679,12 +678,17 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         if(exists(w, ns, path)){ dup++; continue; }
         const mcmeta = parseTextureMcmeta(item.mcmeta);
         let thumb = item.data, full = item.data, width = +item.width || 16, height = +item.height || 16;
+        let thumbW = null, thumbH = null;
         try{
           const blob = await (await fetch(item.data)).blob();
           const im = await imageOfBlob(blob);
           const size = textureFrameSize(im.naturalWidth, im.naturalHeight, mcmeta);
           const rec = encodeImage(im, size.frames > 1 || mcmeta?.animation ? Infinity : 256);
-          thumb = size.frames > 1 ? makeThumbDataURL(im, size.w, size.h) : rec.thumb;
+          thumb = rec.thumb; thumbW = rec.thumbW; thumbH = rec.thumbH;
+          if(size.frames > 1){
+            const ti = makeThumbInfo(im, size.w, size.h);
+            thumb = ti.url; thumbW = ti.w; thumbH = ti.h;
+          }
           full = rec.full; width = rec.w; height = rec.h;
         }catch(_){}
         const name = item.name || path.split('/').pop().replace(/\.png$/i, '');
@@ -698,7 +702,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
           badge: frames > 1 ? '动画' : '素材',
           anim: frames > 1,
           type:'item',
-          thumb, full,
+          thumb, thumbW, thumbH, full,
           ref:{
             namespace:ns, path, category:catSlug, group:cls.group || '模组',
             source:item.source || '机械动力扩展', width, height,

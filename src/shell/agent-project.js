@@ -14,33 +14,27 @@ window.PWAgentProject = (() => {
       kind:'vanilla_armor', w:64, h:32,
       slots:['layer1', 'layer2'], required:['layer1']
     },
-    wolf: {
-      label:'狼铠', badge:'狼铠', meta:'狼铠 · 64×32 · 整张',
-      kind:'entity_equipment', w:64, h:32,
-      slots:['body'], required:['body']
-    },
-    horse: {
-      label:'马铠', badge:'马铠', meta:'马铠 · 64×64 · 整张',
-      kind:'entity_equipment', w:64, h:64,
-      slots:['body'], required:['body']
-    },
-    nautilus: {
-      label:'鹦鹉螺铠', badge:'鹦鹉螺铠', meta:'鹦鹉螺铠 · 128×128 · 整张',
-      kind:'entity_equipment', w:128, h:128,
-      slots:['body'], required:['body']
-    },
-    ghast: {
-      label:'快乐恶魂挽具', badge:'恶魂挽具', meta:'快乐恶魂挽具 · 128×128 · 整张',
-      kind:'entity_equipment', w:128, h:128,
-      slots:['body'], required:['body']
-    },
-    elytra: {
-      label:'鞘翅', badge:'鞘翅', meta:'鞘翅 · 64×32 · 整张',
-      kind:'entity_equipment', w:64, h:32,
-      slots:['body'], required:['body']
-    }
   };
   const PROFILE_IDS = Object.keys(PROFILES);
+  function pluginProfiles(){
+    try{ return (typeof PWEntityProfiles !== 'undefined') ? PWEntityProfiles.list() : []; }
+    catch(_){ return []; }
+  }
+  function profileOf(id){
+    if(PROFILES[id]) return PROFILES[id];
+    const p = pluginProfiles().find(x => x && x.id === id);
+    if(!p) return null;
+    return {
+      label:p.name, badge:p.badge || '实体',
+      meta:(p.name || id) + ' · ' + p.w + '×' + p.h + ' · ' + p.slots.length + ' 材质',
+      kind:p.kind || 'entity_equipment', w:p.w, h:p.h,
+      slots:p.slots.map(slot => slot.key),
+      required:p.slots.length ? [p.slots[0].key] : []
+    };
+  }
+  function profileIds(){
+    return [...PROFILE_IDS, ...pluginProfiles().map(p => p.id)];
+  }
 
   function requireString(args, key, label){
     const value = args && typeof args[key] === 'string' ? args[key].trim() : '';
@@ -148,7 +142,8 @@ window.PWAgentProject = (() => {
 
   /* ---------------- 实体预览卡 ---------------- */
   async function resolveSlotTexture(slot, profile, direct, assetIds, warnings){
-    const def = PROFILES[profile];
+    const def = profileOf(profile);
+    if(!def) throw new Error('找不到实体类型：' + profile);
     let dataURL = null, width = 0, height = 0;
 
     /* 直接 dataURL 优先；否则从素材库纹理 ID 取 */
@@ -187,7 +182,8 @@ window.PWAgentProject = (() => {
   }
 
   async function resolveTextures(args, profile, warnings){
-    const def = PROFILES[profile];
+    const def = profileOf(profile);
+    if(!def) throw new Error('找不到实体类型：' + profile);
     const direct = args.textures == null ? {} : args.textures;
     const assetIds = args.textureAssetIds == null ? {} : args.textureAssetIds;
     if(typeof direct !== 'object' || Array.isArray(direct))
@@ -219,7 +215,9 @@ window.PWAgentProject = (() => {
 
   function textureSummary(resolved, profile){
     const out = {};
-    PROFILES[profile].slots.forEach(slot => {
+    const def = profileOf(profile);
+    if(!def) return out;
+    def.slots.forEach(slot => {
       const texture = resolved[slot];
       if(texture) out[slot] = { width: texture.width, height: texture.height };
     });
@@ -229,9 +227,9 @@ window.PWAgentProject = (() => {
   async function addEntityPreview(args){
     args = args || {};
     const profile = typeof args.profile === 'string' ? args.profile.trim() : '';
-    if(!PROFILES[profile])
-      throw new Error('profile 必须是 ' + PROFILE_IDS.join(' / '));
-    const def = PROFILES[profile];
+    const def = profileOf(profile);
+    if(!def)
+      throw new Error('profile 必须是 ' + profileIds().join(' / '));
     const warnings = [];
     const resolved = await resolveTextures(args, profile, warnings);
 
@@ -254,7 +252,7 @@ window.PWAgentProject = (() => {
       id: 'ai' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
       name,
       type: 'item',
-      badge: profile === 'humanoid' ? '实体' : def.badge,
+      badge: def.badge || '实体',
       meta: def.meta,
       armor: {
         kind: def.kind,
@@ -380,14 +378,13 @@ window.PWAgentProject = (() => {
     },
     {
       name: 'project_add_entity_preview',
-      description: '新建一张实体装备预览卡并（默认）打开实体编辑器。支持 humanoid 人形盔甲、wolf 狼铠、horse 马铠、nautilus 鹦鹉螺铠、ghast 快乐恶魂挽具、elytra 鞘翅。humanoid 至少需要 layer1，可选 layer2；其他 profile 使用 body。纹理可直接传 dataURL，也可用 textureAssetIds 引用素材库；尺寸不符只给 warning，仍会创建。',
+      description: '新建一张实体装备预览卡并（默认）打开实体编辑器。built-in 支持 humanoid 人形盔甲；插件可通过 entityProfiles 注册其它 profile，传入其完整 id 即可。纹理可直接传 dataURL，也可用 textureAssetIds 引用素材库；尺寸不符只给 warning，仍会创建。',
       parameters: {
         type: 'object',
         properties: {
           profile: {
             type: 'string',
-            enum: PROFILE_IDS,
-            description: '实体纹理类型'
+            description: '实体纹理类型：humanoid，或已安装插件 entityProfiles 声明的 profile id'
           },
           name: { type:'string', description:'卡片名称；省略时使用该类型的中文名' },
           workspaceId: { type:'string', description:'目标项目工作区 ID；省略时使用当前工作区' },
@@ -395,21 +392,21 @@ window.PWAgentProject = (() => {
           openPreview: { type:'boolean', description:'创建后是否打开实体编辑器，默认 true' },
           textures: {
             type: 'object',
-            description: '直接提供纹理 dataURL：humanoid 用 layer1 / layer2，其余 profile 用 body',
+            description: '直接提供纹理 dataURL：humanoid 用 layer1 / layer2',
             properties: {
-              body: { type:'string', description:'整张装备纹理 dataURL（非 humanoid）' },
               layer1: { type:'string', description:'人形盔甲层 1 dataURL' },
               layer2: { type:'string', description:'人形盔甲层 2（护腿）dataURL' }
-            }
+            },
+            additionalProperties:{ type:'string' }
           },
           textureAssetIds: {
             type: 'object',
-            description: '从素材库引用纹理资产 ID：humanoid 用 layer1 / layer2，其余 profile 用 body',
+            description: '从素材库引用纹理资产 ID：humanoid 用 layer1 / layer2',
             properties: {
-              body: { type:'string', description:'整张装备纹理 assetId（非 humanoid）' },
               layer1: { type:'string', description:'人形盔甲层 1 assetId' },
               layer2: { type:'string', description:'人形盔甲层 2（护腿）assetId' }
-            }
+            },
+            additionalProperties:{ type:'string' }
           }
         },
         required: ['profile']

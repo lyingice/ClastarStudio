@@ -8,14 +8,9 @@ const PWImport = (() => {
   ];
   const ENTITY_EQUIP = {
     humanoid: {profile:'humanoid', slot:'layer1', label:'人形盔甲'},
-    humanoid_leggings: {profile:'humanoid', slot:'layer2', label:'人形盔甲'},
-    wolf_body: {profile:'wolf', slot:'body', label:'狼铠'},
-    horse_body: {profile:'horse', slot:'body', label:'马铠'},
-    nautilus_body: {profile:'nautilus', slot:'body', label:'鹦鹉螺铠'},
-    happy_ghast_body: {profile:'ghast', slot:'body', label:'快乐恶魂挽具'},
-    wings: {profile:'elytra', slot:'body', label:'鞘翅'}
+    humanoid_leggings: {profile:'humanoid', slot:'layer2', label:'人形盔甲'}
   };
-  const PROFILE_LABEL = {humanoid:'人形盔甲', wolf:'狼铠', horse:'马铠', nautilus:'鹦鹉螺铠', ghast:'快乐恶魂挽具', elytra:'鞘翅'};
+  const PROFILE_LABEL = {humanoid:'人形盔甲'};
 
   function extName(p){ return String(p).split('/').pop().replace(/\.[^.]+$/, ''); }
   function dirOf(p){ const a = String(p).split('/'); a.pop(); return a.join('/'); }
@@ -71,7 +66,7 @@ const PWImport = (() => {
 
   function armorInfo(path){
     let p = String(path).replace(/\\/g, '/');
-    let m = p.match(/^assets\/([^/]+)\/textures\/entity\/equipment\/(humanoid|humanoid_leggings|wolf_body|horse_body|nautilus_body|happy_ghast_body|wings)\/(.+)\.png$/i);
+    let m = p.match(/^assets\/([^/]+)\/textures\/entity\/equipment\/(humanoid|humanoid_leggings)\/(.+)\.png$/i);
     if(m){
       const map = ENTITY_EQUIP[m[2]];
       const base = m[3].split('/').pop();
@@ -101,12 +96,7 @@ const PWImport = (() => {
   }
   function encodeImage(img, cap){
     const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
-    const thumbCv = document.createElement('canvas');
-    thumbCv.width = thumbCv.height = 16;
-    const tg = thumbCv.getContext('2d');
-    tg.imageSmoothingEnabled = false;
-    tg.drawImage(img, 0, 0, 16, 16);
-    const thumb = thumbCv.toDataURL('image/png');
+    const thumb = makeThumbInfo(img, w, h);
     const sc = Math.min(1, cap / Math.max(w, h));
     const fc = document.createElement('canvas');
     fc.width = Math.max(1, Math.round(w * sc));
@@ -114,7 +104,7 @@ const PWImport = (() => {
     const fg = fc.getContext('2d');
     fg.imageSmoothingEnabled = false;
     fg.drawImage(img, 0, 0, fc.width, fc.height);
-    return {thumb, full:fc.toDataURL('image/png'), w, h};
+    return {thumb:thumb.url, thumbW:thumb.w, thumbH:thumb.h, full:fc.toDataURL('image/png'), w, h};
   }
   async function mapLimit(items, limit, fn){
     const out = new Array(items.length);
@@ -183,7 +173,10 @@ const PWImport = (() => {
         const meta = metaEntries.get(path) || null;
         const size = textureFrameSize(img.naturalWidth, img.naturalHeight, meta);
         const enc = encodeImage(img, meta?.animation || size.frames > 1 ? Infinity : 128);
-        if(size.frames > 1) enc.thumb = makeThumbDataURL(img, size.w, size.h);
+        if(size.frames > 1){
+          const ti = makeThumbInfo(img, size.w, size.h);
+          enc.thumb = ti.url; enc.thumbW = ti.w; enc.thumbH = ti.h;
+        }
         return {path, ...enc, meta, size};
       }catch(err){ return {path, error:err.message || String(err)}; }
     });
@@ -221,11 +214,13 @@ const PWImport = (() => {
         anim:isAnim,
         type:'item',
         thumb:info.thumb,
+        thumbW:info.thumbW,
+        thumbH:info.thumbH,
         full:info.full,
+        texSize:size,
         packPath:info.path,
         packNs:cls.ns
       };
-      if(isAnim || meta?.animation) card.texSize = size;
       if(meta && typeof meta === 'object') card.mcmeta = meta;
       if(cls.kind === 'equipment') card.badge = cls.badge;
       placeCard(ws, card, cls.cat, cls.sub);

@@ -1248,7 +1248,10 @@ function recolorWriteAsset(asset, dataUrl){
         card.anim = frames > 1;
         card.badge = card.anim ? '动画' : '纹理';
         card.meta = w + '×' + h + (card.anim ? ' · ' + frames + ' 帧' : ' · 纹理');
-        card.thumb = makeThumbDataURL(img, size.w, size.h);
+        const ti = makeThumbInfo(img, size.w, size.h);
+        card.thumb = ti.url;
+        card.thumbW = ti.w;
+        card.thumbH = ti.h;
         saveData();
         if($('#catList')) refreshList();
       };

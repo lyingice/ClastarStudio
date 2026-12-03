@@ -43,7 +43,7 @@ function paintIcons(root){
 /* ============================================================
    数据
    ============================================================ */
-const APP_VERSION = '1.1.2';
+const APP_VERSION = '1.1.3';
 const THEMES = [
   {id:'grass',    name:'草原绿',  c:['#4c9a2a','#6fc244','#2f6b1a']},
   {id:'diamond',  name:'钻石蓝',  c:['#2fa8c9','#5fd2ee','#186f88']},
@@ -378,7 +378,18 @@ function textureFrameTimeline(size, mcmeta){
   }
   return {frames, total, interpolate:animation?.interpolate === true};
 }
-function texturePreviewHTML(card, src = card.thumb || card.full, opts = {}){
+function texturePreviewSource(card){
+  if(!card) return null;
+  if(card.full && !card.armor && !card.block && !card.composite && !card.create){
+    const size = card.texSize;
+    const max = size ? Math.max(+size.w || 0, +size.h || 0) : 0;
+    /* 旧卡片只有 16×16 缩略图：优先用原图，避免 64×64 被压成 16×16 */
+    if(!card.thumbW && (!size || max > 16)) return card.full;
+  }
+  return card.thumb || card.full;
+}
+function texturePreviewHTML(card, src, opts = {}){
+  if(src === undefined) src = texturePreviewSource(card);
   if(isTextureAnimation(card) && (opts.full || card.full || src)){
     const meta = cardTextureMcmeta(card);
     const size = card.texSize;
@@ -398,8 +409,15 @@ function drawTextureFrame(ctx, image, size, index, x, y, w, h){
 }
 async function texturePoster(url, card){
   const image = new Image();
-  image.src = url;
-  await image.decode();
+  await new Promise((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('图片加载失败'));
+    image.src = url;
+    if(image.complete){
+      if(image.naturalWidth) resolve();
+      else reject(new Error('图片加载失败'));
+    }
+  });
   const size = cardTextureFrameSize(card, image.naturalWidth, image.naturalHeight);
   if(size.frames < 2) return image;
   const {frames} = textureFrameTimeline(size, cardTextureMcmeta(card));
@@ -550,6 +568,8 @@ function normCard(c){
   if(c.ctex && typeof c.ctex === 'object') out.ctex = c.ctex;
   if(c.animDoc && typeof c.animDoc === 'object') out.animDoc = c.animDoc;
   if(c.thumb) out.thumb = c.thumb;
+  if(c.thumbW) out.thumbW = Math.max(1, Math.round(+c.thumbW || 0));
+  if(c.thumbH) out.thumbH = Math.max(1, Math.round(+c.thumbH || 0));
   if(c.full) out.full = c.full;
   if(c.texSize && typeof c.texSize === 'object'){
     out.texSize = {

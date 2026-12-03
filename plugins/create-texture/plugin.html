@@ -2229,7 +2229,7 @@ const PWModelView = (() => {
     keys.forEach(key => {
       const g = resolveModelGeometry(key);
       const k = g.modelKey || normModelRef(key);
-      if(!k || seen.has(k)) return;
+      if(!k) return;
       const isObj = !!g.objPath;
       const itemFlag = key.startsWith('item/') || k.startsWith('item/');
       const kind = isObj ? 'obj' : itemFlag ? 'item' : k.startsWith('partial/') ? 'partial' : 'block';

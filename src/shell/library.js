@@ -643,28 +643,36 @@ document.addEventListener('click', e => {
 });
 
 /* ---------------- 缩略图与图像入库 ---------------- */
-function makeThumbDataURL(src, srcW, srcH){
-  const iw = srcW || src.naturalWidth || src.width || 16;
-  const ih = srcH || src.naturalHeight || src.height || 16;
-  const tc = document.createElement('canvas'); tc.width = tc.height = 16;
-  const tg = tc.getContext('2d'); tg.imageSmoothingEnabled = false;
-  tg.clearRect(0, 0, 16, 16);
-  const sc = Math.min(16 / Math.max(1, iw), 16 / Math.max(1, ih));
-  const dw = Math.max(1, Math.round(iw * sc)), dh = Math.max(1, Math.round(ih * sc));
-  tg.drawImage(src, 0, 0, iw, ih, Math.floor((16 - dw) / 2), Math.floor((16 - dh) / 2), dw, dh);
-  return tc.toDataURL('image/png');
+const THUMB_MAX = 128;
+function thumbTargetSize(w, h, max){
+  const iw = Math.max(1, Math.round(+w || 1));
+  const ih = Math.max(1, Math.round(+h || 1));
+  const side = Math.min(max || THUMB_MAX, Math.max(16, iw, ih));
+  return { side, w:iw, h:ih };
+}
+function makeThumbInfo(src, srcW, srcH, opts){
+  const rawW = srcW || src.naturalWidth || src.width || 16;
+  const rawH = srcH || src.naturalHeight || src.height || 16;
+  const max = Math.max(16, Math.min(256, Number(opts && opts.max) || THUMB_MAX));
+  const target = thumbTargetSize(rawW, rawH, max);
+  const side = target.side;
+  const sc = Math.min(side / target.w, side / target.h);
+  const dw = Math.max(1, Math.round(target.w * sc));
+  const dh = Math.max(1, Math.round(target.h * sc));
+  const tc = document.createElement('canvas');
+  tc.width = tc.height = side;
+  const tg = tc.getContext('2d');
+  tg.imageSmoothingEnabled = false;
+  tg.clearRect(0, 0, side, side);
+  tg.drawImage(src, 0, 0, target.w, target.h, Math.floor((side - dw) / 2), Math.floor((side - dh) / 2), dw, dh);
+  return {url:tc.toDataURL('image/png'), w:side, h:side};
+}
+function makeThumbDataURL(src, srcW, srcH, opts){
+  return makeThumbInfo(src, srcW, srcH, opts).url;
 }
 
-function createCardFromImageElement(fileName, img, opts){
+function buildCardFromImageElement(fileName, img, opts){
   opts = opts || {};
-  let ws = null;
-  if(opts.workspaceId){
-    ws = WS.find(w => w.id === opts.workspaceId && !w.assetLibrary) || null;
-    if(!ws) throw new Error('找不到目标工作区：' + opts.workspaceId);
-  }else{
-    ws = currentWS();
-    if(!ws){ toast('先新建一个工作区'); return null; }
-  }
   const iw = img.naturalWidth || img.width || 16;
   const ih = img.naturalHeight || img.height || 16;
   const mcmeta = parseTextureMcmeta(opts.mcmeta);
@@ -682,7 +690,7 @@ function createCardFromImageElement(fileName, img, opts){
 
   const size = animated ? sourceSize : {w:fw, h:fh, frames:1};
   const {frames} = size;
-  const thumb = makeThumbDataURL(fc, size.w, size.h);
+  const thumb = makeThumbInfo(fc, size.w, size.h);
   const baseName = String(fileName || '图像').replace(/\.[a-z0-9]+$/i, '') || '图像';
   const card = {
     id: 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2,5),
@@ -691,9 +699,34 @@ function createCardFromImageElement(fileName, img, opts){
     badge: frames > 1 ? '动画' : '纹理',
     anim: frames > 1,
     texSize: size,
-    thumb, full
+    thumb: thumb.url,
+    thumbW: thumb.w,
+    thumbH: thumb.h,
+    full
   };
   if(mcmeta) card.mcmeta = mcmeta;
+  return card;
+}
+
+function textureTabKind(card){
+  if(!card) return 'tex';
+  if(card.anim) return 'anim';
+  const w = card.texSize && +card.texSize.w;
+  const h = card.texSize && +card.texSize.h;
+  return (w && h && (w !== 16 || h !== 16)) ? 'ctex' : 'tex';
+}
+
+function createCardFromImageElement(fileName, img, opts){
+  opts = opts || {};
+  let ws = null;
+  if(opts.workspaceId){
+    ws = WS.find(w => w.id === opts.workspaceId && !w.assetLibrary) || null;
+    if(!ws) throw new Error('找不到目标工作区：' + opts.workspaceId);
+  }else{
+    ws = currentWS();
+    if(!ws){ toast('先新建一个工作区'); return null; }
+  }
+  const card = buildCardFromImageElement(fileName, img, opts);
   let cat = opts.categoryId ? ws.cats.find(c => c.id === opts.categoryId) : null;
   if(!cat) cat = ws.cats[0];
   if(!cat){
@@ -713,8 +746,18 @@ function createCardFromImageElement(fileName, img, opts){
   else renderWorkspaces();
   if(opts.openEdit){
     touchRecent(card);
-    newTab(card.anim ? 'anim' : 'tex', card.name, card);
+    newTab(textureTabKind(card), card.name, card);
   }
+  return card;
+}
+
+function openTempImageEditor(fileName, img, opts){
+  const card = buildCardFromImageElement(fileName, img, opts || {});
+  card.id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2,5);
+  card._temp = true;
+  card.meta = texturePreviewLabel(card.texSize) + ' · 临时';
+  newTab(textureTabKind(card), '临时 · ' + card.name, card);
+  toast('临时编辑：不会加入仓库；点「保存回仓库」才会创建卡片');
   return card;
 }
 
@@ -722,6 +765,10 @@ function handleEditorLoadImageAction(d){
   if(!d || !d.dataURL) return;
   const img = new Image();
   img.onload = () => {
+    if(d.action === 'temp'){
+      openTempImageEditor(d.name || 'image.png', img, { mcmeta:d.mcmeta });
+      return;
+    }
     const isEdit = d.action === 'edit';
     const card = createCardFromImageElement(d.name || 'image.png', img, {
       stayCurrent: !isEdit,
@@ -776,17 +823,25 @@ function openShellLoadImageModal(fileName, dataURL, img){
         '<span class="li-txt"><b>参考图像</b><span>' + (edTab ? '载入「' + esc(edTab.title) + '」的参考画布与调色盘' : '需先打开一个纹理或动画标签页') + '</span></span>' +
         '<span class="li-arr">›</span>' +
       '</button>' +
-      '<button type="button" class="li-item" id="shLiAdd">' +
+      '<button type="button" class="li-item" id="shLiAdd"' + (currentWS() ? '' : ' disabled') + '>' +
         '<span class="li-ico">' + iconSVG('plus', 15) + '</span>' +
-        '<span class="li-txt"><b>增添图像</b><span>作为新卡片存入当前工作区仓库（留在当前视图）</span></span>' +
+        '<span class="li-txt"><b>增添图像</b><span>' + (currentWS() ? '作为新卡片存入当前工作区仓库（留在当前视图）' : '需先新建一个工作区') + '</span></span>' +
         '<span class="li-arr">›</span>' +
       '</button>' +
     '</div>' +
     '<div class="li-sec">新建项目</div>' +
     '<div class="li-list">' +
-      '<button type="button" class="li-item" id="shLiEdit">' +
+      '<button type="button" class="li-item" id="shLiEdit"' + (currentWS() ? '' : ' disabled') + '>' +
         '<span class="li-ico">' + iconSVG('brush', 15) + '</span>' +
-        '<span class="li-txt"><b>编辑图像</b><span>按原始尺寸创建新卡片并立即打开编辑</span></span>' +
+        '<span class="li-txt"><b>编辑图像</b><span>' + (currentWS() ? '按原始尺寸创建新卡片并立即打开编辑' : '需先新建一个工作区') + '</span></span>' +
+        '<span class="li-arr">›</span>' +
+      '</button>' +
+    '</div>' +
+    '<div class="li-sec">临时编辑</div>' +
+    '<div class="li-list">' +
+      '<button type="button" class="li-item" id="shLiTemp">' +
+        '<span class="li-ico">' + iconSVG('tex', 15) + '</span>' +
+        '<span class="li-txt"><b>临时编辑图像</b><span>不加入仓库；按「保存回仓库」后才创建卡片</span></span>' +
         '<span class="li-arr">›</span>' +
       '</button>' +
     '</div>';
@@ -840,12 +895,17 @@ function openShellLoadImageModal(fileName, dataURL, img){
       createCardFromImageElement(fileName, img, { stayCurrent: false, openEdit: true });
     };
   }
+  if($('#shLiTemp')){
+    $('#shLiTemp').onclick = () => {
+      closeDialog();
+      openTempImageEditor(fileName, img);
+    };
+  }
 }
 
 /* ---------------- 导入图片 ---------------- */
 function importImage(file){
   if(!file || (!/^image\//.test(file.type) && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name || ''))){ toast('只支持图片文件'); return; }
-  if(!currentWS()){ toast('先新建一个工作区'); return; }
   const fr = new FileReader();
   fr.onload = () => {
     const dataURL = String(fr.result || '');

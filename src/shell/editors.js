@@ -619,8 +619,9 @@ function textureImportBridge(){
     canvas.after(preview);
     document.querySelector('#liDim').textContent = parent.texturePreviewLabel(size) + ' · 像素';
   };
-  for(const [id, action] of [['liAddToProject','add'], ['liEditNew','edit']]){
+  for(const [id, action] of [['liAddToProject','add'], ['liEditNew','edit'], ['liTempEdit','temp']]){
     const button = document.getElementById(id);
+    if(!button) continue;
     button.onclick = () => {
       if(!pendingImg) return;
       const {name, dataURL, meta} = pendingImg;
@@ -691,6 +692,9 @@ function mountEditor(t, host){
       try{ fr.contentWindow.CS.load(t.payload && t.payload.composite); }catch(e){}
     }
     if(t.kind === 'entity'){
+      try{
+        if(typeof PWEntityProfiles !== 'undefined') fr.contentWindow.ES.setProfiles(PWEntityProfiles.list());
+      }catch(e){}
       try{ fr.contentWindow.ES.load(t.payload && t.payload.armor); }catch(e){}
     }
 
@@ -1055,6 +1059,18 @@ window.addEventListener('message', e => {
     }
   }
 });
+document.addEventListener('pw-entity-profiles-change', () => {
+  try{
+    const list = (typeof PWEntityProfiles !== 'undefined') ? PWEntityProfiles.list() : [];
+    S.tabs.filter(t => t.kind === 'entity' && t._frame).forEach(t => {
+      try{ t._frame.contentWindow.ES.setProfiles(list); }catch(_){}
+    });
+    if(pvFrame && pvKind === 'entity'){
+      try{ pvFrame.contentWindow.ES.setProfiles(list); }catch(_){}
+    }
+  }catch(_){}
+});
+
 window.addEventListener('message', e => {
   const d = e.data;
   if(!d || d.__pwComposite !== 1) return;
@@ -1246,7 +1262,7 @@ function injectEditorActions(fr, t){
       });
       return b;
     };
-    if((!isPaint || isBlockPaint) && t.kind !== 'color' && t.payload && t.payload.id
+    if((!isPaint || isBlockPaint) && t.kind !== 'color' && t.payload && t.payload.id && !t.payload._temp
       && (typeof PWExtensions === 'undefined' || PWExtensions.isEnabled('recolor'))){
       row.appendChild(mk('一键换色', '', 'recolor'));
     }
@@ -1255,7 +1271,7 @@ function injectEditorActions(fr, t){
     }
     if(t.kind !== 'color') row.appendChild(mk('仓库素材', '', 'library'));
     row.appendChild(mk('还原', '', 'revert'));
-    row.appendChild(mk(isPaint ? '应用回' + paintLabel : '保存回仓库', 'pri', 'save'));
+    row.appendChild(mk(isPaint ? '应用回' + paintLabel : (t.payload && t.payload._temp ? '保存为新卡片' : '保存回仓库'), 'pri', 'save'));
     /* 手机端：底部栏直接放一个应用按钮 */
     if(isPaint){
       const mb = d.getElementById('mbar');
@@ -1379,7 +1395,7 @@ function flushDirtyCardEditors(cardId, force){
 }
 function flushAllDirtyEditors(){
   const ids = [...new Set(S.tabs
-    .filter(t => t._dirty && t.payload && t.payload.id && t.kind !== 'recolor')
+    .filter(t => t._dirty && t.payload && t.payload.id && !t.payload._temp && t.kind !== 'recolor')
     .map(t => t.payload.id))];
   let ok = true;
   ids.forEach(id => { if(!flushDirtyCardEditors(id)) ok = false; });
@@ -1423,6 +1439,7 @@ function openModelPreview(card, kind){
     try{
       const w = fr.contentWindow;
       if(kind === 'entity'){
+        try{ if(typeof PWEntityProfiles !== 'undefined') w.ES.setProfiles(PWEntityProfiles.list()); }catch(e){}
         w.ES.load(card.armor);
         w.ES.setPreview(true);
         w.ES.resetView();
@@ -1583,13 +1600,23 @@ function openArmorPaint(et, d){
   const exist = S.tabs.find(t => t.kind === 'ctex' && t.payload && t.payload.armorPaint &&
     t.payload.armorPaint.entityTab === et.id && t.payload.armorPaint.slot === d.slot);
   if(exist){ activateTab(exist.id); return; }
+  const profileId = d.profile || 'humanoid';
+  const profile = profileId === 'humanoid' ? null : ((typeof PWEntityProfiles !== 'undefined') ? PWEntityProfiles.get(profileId) : null);
+  const armorPreview = profileId === 'humanoid'
+    ? { profile:'humanoid', slot:d.slot, textures:d.textures || { [d.slot]: d.data } }
+    : (profile ? {
+        profile:profile.id, name:profile.name, slot:d.slot,
+        w:profile.w, h:profile.h, slots:profile.slots, model:profile.model,
+        textures:d.textures || { [d.slot]: d.data }
+      } : null);
   const payload = {
     id:'paint' + Date.now().toString(36),
     name:'绘画 · ' + (d.name || d.slot),
     full:d.data,
     ctex:{w:Math.max(1, Math.min(512, +d.width || 64)), h:Math.max(1, Math.min(512, +d.height || 32))},
     guide:d.guide || null,
-    armorPaint:{ entityTab:et.id, slot:d.slot, name:d.name || d.slot }
+    armorPaint:{ entityTab:et.id, slot:d.slot, name:d.name || d.slot },
+    armorPreview
   };
   newTab('ctex', payload.name, payload);
 }
@@ -1746,8 +1773,7 @@ function saveEditorTab(t, opts){
       const c = hit.card;
       c.armor = snap.armor;
       c.thumb = snap.thumb;
-      const entityBadge = {wolf:'狼铠', horse:'马铠', nautilus:'鹦鹉螺铠', ghast:'恶魂挽具', elytra:'鞘翅'};
-      c.badge = entityBadge[snap.armor.profile] || '实体';
+      c.badge = '实体';
       c.meta = snap.meta + ' · 刚刚';
       c.anim = false;
       delete c.block; delete c.full; delete c.colors; delete c.ctex;
@@ -1779,18 +1805,40 @@ function saveEditorTab(t, opts){
   return false;
 }
 
+function adoptTempTextureCard(card){
+  const ws = currentWS();
+  if(!ws) throw new Error('先新建一个工作区，再保存这张临时图像');
+  let cat = null, list = null;
+  const cf = currentFolder();
+  if(cf){ cat = cf.cat; list = cf.folder.cards; }
+  else{
+    cat = findCat(S.folder && S.folder.catId) || ws.cats[0];
+    if(!cat){
+      cat = { id: uidWs(), name: '默认', open: true, cards: [] };
+      ws.cats.push(cat);
+    }
+    list = cat.cards;
+  }
+  delete card._temp;
+  list.unshift(card);
+  if(S.wsId !== ws.id) S.wsId = ws.id;
+  return {ws, cat, card, list};
+}
+
 function saveTextureEditor(fr, t){
-  const hit = findCardAnywhere(t.payload && t.payload.id);
-  if(!hit){ toast('这张卡已经不在仓库里了'); return; }
+  const tempCard = (t.payload && t.payload._temp) ? t.payload : null;
+  let hit = findCardAnywhere(t.payload && t.payload.id);
+  if(!hit && !tempCard){ toast('这张卡已经不在仓库里了'); return; }
+  const sourceCard = hit ? hit.card : tempCard;
   const win = fr.contentWindow;
   const size = win.CT.getSize();
   const {w, h, frames} = size;
   const animated = frames > 1;
-  const custom = !animated && (t.kind === 'ctex' || !!hit.card.ctex);
+  const custom = !animated && (t.kind === 'ctex' || !!sourceCard.ctex);
   const cv = h * frames <= 16384 ? win.buildStripCanvas({columns:1}) : win.buildStripCanvas();
   const full = cv.toDataURL('image/png');
   if(full === 'data:,') throw new Error('画布过大，无法生成 PNG');
-  const mcmeta = {...cardTextureMcmeta(hit.card)};
+  const mcmeta = {...cardTextureMcmeta(sourceCard)};
   const exported = win.buildMcmeta();
   const texture = {...mcmeta.texture};
   delete texture.blur;
@@ -1803,13 +1851,20 @@ function saveTextureEditor(fr, t){
     mcmeta.animation.width = w;
     mcmeta.animation.height = h;
   }else delete mcmeta.animation;
+  const thumb = makeThumbInfo(cv, w, h);
   const next = {
-    full, thumb:makeThumbDataURL(cv, w, h), animDoc:win.CT.snapshot(),
+    full, thumb:thumb.url, thumbW:thumb.w, thumbH:thumb.h, animDoc:win.CT.snapshot(),
     texSize:size, anim:animated, badge:animated ? '动画' : '纹理',
     meta:w + '×' + h + (animated ? ' · ' + frames + ' 帧' : custom ? ' · 自定义' : ' · 刚刚')
   };
-  if(custom) next.ctex = {...hit.card.ctex, w, h};
+  if(custom) next.ctex = {...sourceCard.ctex, w, h};
   if(Object.keys(mcmeta).length) next.mcmeta = mcmeta;
+  let adopted = null;
+  if(tempCard){
+    adopted = adoptTempTextureCard(tempCard);
+    if(!adopted) return;
+    hit = adopted;
+  }
   const c = hit.card;
   const previous = {...c};
   delete c.ctex; delete c.mcmeta; delete c.colors; delete c.style;
@@ -1818,13 +1873,29 @@ function saveTextureEditor(fr, t){
   if(!saveData()){
     Object.keys(c).forEach(key => { if(!Object.hasOwn(previous, key)) delete c[key]; });
     Object.assign(c, previous);
+    if(adopted){
+      const i = adopted.list.indexOf(c);
+      if(i >= 0) adopted.list.splice(i, 1);
+      c._temp = true;
+      t.payload = c;
+    }
     throw new Error('本地存储空间不足');
   }
   t.payload = c;
   win.CT.markSaved();
   clearDirty(t);
+  if(adopted){
+    t.title = c.name;
+    renderWorkspaces();
+    if(typeof renderTabs === 'function') renderTabs();
+    try{
+      const saveBtn = t._frame && t._frame.contentDocument && t._frame.contentDocument.querySelector('[data-shell="save"]');
+      if(saveBtn){ saveBtn.textContent = '保存回仓库'; saveBtn.title = '把编辑器里的内容写回这张卡'; }
+    }catch(_){}
+    touchRecent(c);
+  }
   if($('#catList')) refreshList();
-  toast('已保存回仓库');
+  toast(adopted ? '已保存为新卡片：' + c.name : '已保存回仓库');
 }
 
 function revertEditorTab(t){
@@ -1841,7 +1912,7 @@ function loadTextureEditor(fr, t){
   const mcmeta = cardTextureMcmeta(card);
   const size = card.texSize || card.ctex || {};
   const mode = card.anim || mcmeta?.animation || size.frames > 1 ? 'anim'
-    : card.ctex ? 'ctex' : t.kind === 'anim' && !card.full ? 'anim' : 'tex';
+    : (card.ctex || t.kind === 'ctex') ? 'ctex' : t.kind === 'anim' && !card.full ? 'anim' : 'tex';
   const paintSize = card.blockPaint && card.blockPaint.size;
   try{
     fr.contentWindow.CT.load({
@@ -1853,6 +1924,7 @@ function loadTextureEditor(fr, t){
       anim: card.animDoc,
       mcmeta,
       guide: card.guide,
+      armorPreview: card.armorPreview,
       layerName: card.name || '底图',
       onLoad: () => {
         if(t._frame !== fr) return;
@@ -1927,18 +1999,18 @@ function confirmDialog(title, text, okText, onOk){
 }
 
 const ENTITY_PRESETS = {
-  armor:    {profile:'humanoid', label:'人形盔甲', badge:'实体', meta:'人形盔甲 · 64×32 · 2 纹理', kind:'vanilla_armor'},
-  wolf:     {profile:'wolf',     label:'狼铠', badge:'实体', meta:'狼铠 · 64×32 · 整张'},
-  horse:    {profile:'horse',    label:'马铠', badge:'实体', meta:'马铠 · 64×64 · 整张'},
-  nautilus: {profile:'nautilus', label:'鹦鹉螺铠', badge:'实体', meta:'鹦鹉螺铠 · 128×128 · 整张'},
-  ghast:    {profile:'ghast',    label:'快乐恶魂挽具', badge:'实体', meta:'快乐恶魂挽具 · 128×128 · 整张'},
-  elytra:   {profile:'elytra',   label:'鞘翅', badge:'实体', meta:'鞘翅 · 64×32 · 整张'}
+  armor: {profile:'humanoid', label:'人形盔甲', badge:'实体', meta:'人形盔甲 · 64×32 · 2 纹理', kind:'vanilla_armor'}
 };
 
 function openNewDialog(catId){
   dlgPick = 'tex'; dlgNameTouched = false;
   dlgCat = catId || (cats()[0] && cats()[0].id) || null;
   $('#dlgTitle').innerHTML = iconSVG('plus', 14) + '新建内容';
+  const pluginEntityProfiles = (typeof PWEntityProfiles !== 'undefined') ? PWEntityProfiles.list() : [];
+  const pluginEntityOptions = pluginEntityProfiles.map(profile =>
+    '<div class="subopt" data-pick="ep:' + esc(profile.id) + '"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>' +
+      esc(profile.name) + '</b><span>' + profile.w + '×' + profile.h + ' · ' + profile.slots.length + ' 材质</span></div>'
+  ).join('');
   $('#dlgBody').innerHTML =
     '<input class="dlg-input" id="dlgName" maxlength="40" spellcheck="false" placeholder="名称" value="新建纹理">' +
     '<div class="opt on sub-open" data-pick="tex" data-type="tex"><div class="oi">' + iconSVG('tex',16) + '</div>' +
@@ -1972,11 +2044,7 @@ function openNewDialog(catId){
       '<div class="ot"><b>实体</b><span>装备 / 生物纹理</span></div><span class="caret">▾</span></div>' +
     '<div class="subopts" id="entitySub">' +
       '<div class="subopt on" data-pick="armor"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>人形盔甲</b><span>64×32 · 2 张</span></div>' +
-      '<div class="subopt" data-pick="wolf"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>狼铠</b><span>64×32 · 整张</span></div>' +
-      '<div class="subopt" data-pick="horse"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>马铠</b><span>64×64 · 整张</span></div>' +
-      '<div class="subopt" data-pick="nautilus"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>鹦鹉螺铠</b><span>128×128 · 26.1+</span></div>' +
-      '<div class="subopt" data-pick="ghast"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>快乐恶魂挽具</b><span>128×128 · 整张</span></div>' +
-      '<div class="subopt" data-pick="elytra"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>鞘翅</b><span>64×32 · 整张</span></div>' +
+      pluginEntityOptions +
     '</div>' +
     '<div class="opt" data-pick="folder"><div class="oi">' + iconSVG('folder',16) + '</div>' +
       '<div class="ot"><b>文件夹</b><span>在大类别里再分一层</span></div></div>' +
@@ -1987,7 +2055,7 @@ function openNewDialog(catId){
   if(nameInp) nameInp.addEventListener('input', () => { dlgNameTouched = true; });
   const setPick = pick => {
     dlgPick = pick;
-    const isEntity = !!ENTITY_PRESETS[pick] || pick === 'entity';
+    const isEntity = !!ENTITY_PRESETS[pick] || pick === 'entity' || pick.startsWith('ep:');
     const parent = pick === 'ctex' ? 'tex' : isEntity ? 'entity' : pick === 'composite' ? 'block' : pick;
     $$('#dlgBody .opt').forEach(o => {
       const on = o.dataset.pick === pick || o.dataset.pick === parent;
@@ -2000,6 +2068,10 @@ function openNewDialog(catId){
       const map = { tex:'新建纹理', ctex:'新建自定义纹理', anim:'新建动画', block:'新建方块',
         composite:'新建复合纹理方块', folder:'新建文件夹' };
       if(ENTITY_PRESETS[pick]) map[pick] = '新建' + ENTITY_PRESETS[pick].label;
+      if(pick.startsWith('ep:')){
+        const ep = PWEntityProfiles.get(pick.slice(3));
+        if(ep) map[pick] = '新建' + ep.name;
+      }
       if(map[pick]) nameInp.value = map[pick];
     }
   };
@@ -2069,13 +2141,16 @@ function doCreate(){
     const isBlock = dlgPick === 'block';
     const isComposite = dlgPick === 'composite';
     const preset = ENTITY_PRESETS[dlgPick] || null;
+    const pluginProfile = dlgPick.startsWith('ep:') ? PWEntityProfiles.get(dlgPick.slice(3)) : null;
     card = { id:'n' + Date.now().toString(36), name,
-      meta:preset ? preset.meta : isComposite ? '复合纹理 · 8×8 · 5 源' : '刚刚',
-      badge: (isBlock || isComposite) ? '方块' : preset ? preset.badge : isAnim ? '动画' : '纹理',
+      meta:preset ? preset.meta : pluginProfile ? (pluginProfile.name + ' · ' + pluginProfile.w + '×' + pluginProfile.h + ' · ' + pluginProfile.slots.length + ' 材质') : isComposite ? '复合纹理 · 8×8 · 5 源' : '刚刚',
+      badge: (isBlock || isComposite) ? '方块' : preset ? preset.badge : pluginProfile ? (pluginProfile.badge || '实体') : isAnim ? '动画' : '纹理',
       anim: isAnim, type:'item' };
     if(isBlock) card.block = {model:'cube_all', textures:{}};
     if(isComposite) card.composite = {kind:'sedna8', size:16, sources:[null,null,null,null,null]};
-    if(preset){
+    if(pluginProfile){
+      card.armor = {kind:pluginProfile.kind || 'entity_equipment', profile:pluginProfile.id, textures:{}};
+    }else if(preset){
       card.armor = {kind:preset.kind || 'entity_equipment', profile:preset.profile, textures:{}};
       card.badge = preset.profile === 'humanoid' ? '实体' : preset.label;
     }

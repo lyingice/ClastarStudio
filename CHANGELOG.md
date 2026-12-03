@@ -2,6 +2,32 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## [1.1.3] - 2026-12-03
+
+### 实体类型插件 API
+
+- 新增 `entityProfiles` 插件贡献点：插件可在 manifest 静态声明，或通过 `entity.registerProfile` RPC 动态注册实体类型；宿主校验 profile、纹理槽、多材质 cube/part 模型和 UV。
+- 实体编辑器改为动态 profile：支持插件实体类型、多材质槽、3D 预览、纹理绘制回写和缩略图；新建内容、AI 项目工具、智能导入同步接入插件 profile。
+- 新增 `entity.listProfiles` / `entity.registerProfile` / `entity.removeProfile` 宿主 API；`library.updateCard` 支持自定义 `armor` / `pluginData`，AI 插件工坊 SDK 增加 `entity-profiles` 章节与 128KB manifest 上限。
+- 实体类型 profile 使用宿主自有 schema：`parts` → `boxes`（`from`/`to`、`slot`、`uv`、`faces`、`inflate`），避免 CEM 的轴心/镜像约定。
+- 资源包导出接入插件实体类型：`slots[].path` 可声明 `{ns}` / `{name}` / `{slot}` / `{profile}` 路径模板；未声明时回退到通用 `equipment/<profile>` 路径，插件卸载后卡片纹理也不会静默丢失。
+- PWA 缓存版本更新为 `pixel-workshop-v1.1.3`。
+
+### 实体与移动端修复
+
+- 实体纹理绘画标签新增实时 3D 预览：从实体编辑器进入绘画后，画布旁显示当前实体，修改会实时更新；支持拖动旋转、滚轮缩放、双击/按钮重置。
+- 内置实体类型收敛为人形玩家盔甲（layer1 / layer2）。狼铠、马铠、鹦鹉螺铠、快乐恶魂挽具、鞘翅的 CEM 近似 UV/预览不可靠，已从新建内容、AI 项目工具、智能导入中移除；后续由插件自带模型和 UV 提供。
+- 修复 Create 流体储罐物品模型被方块分支去重丢弃的问题：物品模型继承方块模型时保留独立的 `#item` 分支。
+- 修复资源包导出 `pack.png` 在部分 WebView 中因 `image.decode()` 不返回而卡住的问题；改为等待 `load` / `error` 并校验 `naturalWidth`。
+- 修复统一纹理编辑器「彩色渐变叠加」面板只有生成按钮生效、类型 / 来源 / 方向 / 色标 / 滑杆全部无响应的问题；补齐完整事件绑定并继续自动保存渐变参数。
+- 方块编辑器手机端改为整页纵向滚动，材质列表和右侧设置卡不再被压缩到很矮的内部滚动区。
+
+### 图像导入与缩略图
+
+- 卡片缩略图改为自适应尺寸：按源图像生成 16–128px 的方形缩略图，64×64 不再被压成 16×16；旧卡片只有 16×16 缩略图时直接回退到原图显示。
+- 外部拖入图片与编辑器「加载图像」弹窗新增「临时编辑图像」：先打开编辑器，不写入仓库；只有手动点「保存为新卡片」/「保存回仓库」后才创建卡片。临时标签有独立标题，关闭前会提示未保存。
+- 导入静态图像时统一保存 `texSize`，ZIP、素材库、重新着色和编辑器保存都使用同一套自适应缩略图逻辑。
+
 ## [1.1.2] - 2026-12-02
 
 ### AI 项目助手与插件工坊

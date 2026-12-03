@@ -43,6 +43,7 @@
     "./src/shell/extensions.js",
     "./src/shell/shortcuts.js",
     "./src/shell/plugins.js",
+    "./src/shell/entity-profiles.js",
     "./src/shell/assets.js",
     "./src/shell/models-create.js",
     "./src/shell/model-view.js",
