@@ -134,6 +134,13 @@
   .card:hover{background:#474747;border-color:#5a5a5a}
   .card.sel{border-color:var(--accent);background:#454545}
   .card.sel::after{content:'';position:absolute;inset:-2px;box-shadow:0 0 0 2px var(--accent-a);pointer-events:none}
+  .card[draggable="true"]{cursor:grab}
+  .card.dragging{opacity:.4}
+  .card.drop-before{outline:2px dashed var(--accent);outline-offset:2px}
+  .card.drop-into{outline:2px solid var(--accent);outline-offset:2px;background:#465441}
+  .cat.drop-into{outline:2px dashed var(--accent);outline-offset:-2px}
+  #folderBack.drop-into,#crumbRoot.drop-into{outline:2px solid var(--accent);outline-offset:2px}
+  .mv-sec{font-size:10px;letter-spacing:1.2px;color:#8f8f8f;margin:10px 0 5px;text-transform:uppercase}
   .thumb{position:relative;aspect-ratio:1/1;background:#242424;border:2px solid var(--edge2);
     box-shadow:inset 0 0 0 2px #101010;overflow:hidden;display:grid;place-items:center}
   .thumb canvas,.thumb img,.lib-row .lt img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated;display:block}
@@ -376,6 +383,8 @@
   .opt .ot{flex:1;min-width:0}
   .opt .ot b{display:block;font-size:12.5px;font-weight:600;color:#f0f0f0}
   .opt .ot span{display:block;font-size:11px;color:#949494;margin-top:1px}
+  .opt.set-recent{cursor:default}
+  .opt.set-recent select{max-width:48%;min-height:32px;padding:4px;color:var(--fg,#eee);background:#2b2b2b;border:2px solid #101010;font:inherit}
   .checkline{display:flex;align-items:center;gap:9px;font-size:12px;color:#c2c2c2;margin-top:4px;cursor:pointer}
   .checkline input{appearance:none;width:16px;height:16px;background:#2b2b2b;border:2px solid #101010;
     box-shadow:inset 0 0 0 2px #151515;position:relative;cursor:pointer}

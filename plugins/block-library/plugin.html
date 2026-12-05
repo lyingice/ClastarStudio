@@ -54,8 +54,8 @@
   .cat b{margin-left:auto;font-size:9px;color:#8f8f8f;font-weight:400}
   .cat.on b{color:#cfe9bc}
   .field{display:flex;flex-direction:column;gap:3px;font-size:9.5px;color:#aaa;margin-bottom:6px}
-  .field input{height:26px;background:#202020;border:1px solid #111;color:#eee;padding:0 6px;outline:none}
-  .field input:focus{border-color:var(--accent)}
+  .field input,.field select{height:26px;background:#202020;border:1px solid #111;color:#eee;padding:0 6px;outline:none}
+  .field input:focus,.field select:focus{border-color:var(--accent)}
   .grid-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .search{flex:1;min-width:120px;height:27px;background:#202020;border:1px solid #111;color:#eee;padding:0 7px;outline:none}
   .search:focus{border-color:var(--accent)}
@@ -103,6 +103,7 @@
       <span class="pill" id="totalState">未载入方块</span>
       <span class="pill" id="selState">已选 0</span>
       <button class="btn sm" id="clearBtn">清空</button>
+      <button class="btn sm" id="tempEditBtn" disabled title="临时编辑选中的单个方块，不写入仓库">临时编辑方块</button>
       <button class="btn pri" id="importBtn" disabled>导入选中</button>
     </div>
   </header>
@@ -125,7 +126,7 @@
       </div>
       <div class="card">
         <h2>3 · 导入到</h2>
-        <label class="field">工作区<input id="wsName" value="原版方块"></label>
+        <label class="field">工作区<select id="wsSelect"><option value="">正在读取工作区…</option></select></label>
         <label class="field">大类别<input id="catName" value="方块"></label>
         <p class="hint" id="importHint">导入为可编辑的 3D 方块卡片（含顶/侧/底纹理槽）。</p>
       </div>
@@ -212,7 +213,11 @@
       pending.delete(d.requestId);
       clearTimeout(p.timer);
       if(d.ok) p.resolve(d.result);
-      else p.reject(new Error(d.error || '宿主 API 失败'));
+      else{
+        var error = new Error(d.error || '宿主 API 失败');
+        if(d.code) error.code = d.code;
+        p.reject(error);
+      }
     }
   });
   window.parent.postMessage({ __pwPluginHost:1, pluginId:PLUGIN_ID, type:'ready' }, '*');
@@ -716,7 +721,7 @@
   };
   var FACE_ORDER = ['north','south','west','east','up','down'];
   var FACE_NORMAL = { north:[0,0,-1], south:[0,0,1], west:[-1,0,0], east:[1,0,0], up:[0,1,0], down:[0,-1,0] };
-  var YAW = -33, PITCH = 22;
+  var YAW = -145, PITCH = 22;
   function defaultFaceUV(dir, lo, hi){
     var x = lo[0], y = lo[1], z = lo[2], X = hi[0], Y = hi[1], Z = hi[2];
     switch(dir){
@@ -1443,6 +1448,7 @@
   var query = '';
   var selected = new Set();
   var importing = false;
+  var tempEditing = false;
 
   var visibleItems = [];
   var thumbRunning = false;
@@ -1573,10 +1579,99 @@
   }
 
   /* ================= 来源 ================= */
-  async function loadLocalVanilla(){
-    var request = ++sourceRequest;
-    q('#srcState').textContent = '读取本地原版资源清单…';
+  function packApiMissing(err){
+    /* 只认「宿主 API 不可用」：旧宿主没有 pack.*，或新宿主拒绝非官方安装来源。
+       包损坏/解压失败/CRC 错误都不能走回退，避免把失败包悄悄当成可用包。 */
+    if(err && (err.code === 'PACK_API_UNAVAILABLE' || err.code === 'API_UNAVAILABLE')) return true;
+    var msg = String((err && err.message) || err || '');
+    return /^未知 API[：:]\s*pack\.(?:prepare|persist|restore)$/.test(msg);
+  }
+  function sizeText(size){
+    return size ? (size / 1024 / 1024).toFixed(1) + ' MB' : '';
+  }
+  function archiveStateText(name, count, note){
+    var bits = [name || '导入的包'];
+    if(count != null) bits.push(count + ' 个方块');
+    if(note) bits.push(note);
+    return bits.join(' · ');
+  }
+  /* 解析归档并应用到界面；request 与全局 sourceRequest 对齐，过期请求安全退出。
+     返回方块数，被新请求取代时返回 null。 */
+  async function loadArchive(archiveId, entries, name, request){
+    var list = [], jsonEntries = new Map(), seen = new Set();
+    (entries || []).forEach(function(e){
+      var m = ASSET_PATH.exec(e.name);
+      if(!m || seen.has(e.name) || m[3].split('/').some(function(s){ return !s || s === '.' || s === '..'; })) return;
+      seen.add(e.name);
+      if(m[2] === 'textures/block/' && m[4] === 'png') list.push({ name:m[3], path:e.name, ns:m[1] });
+      else if((e.size == null || e.size <= 1024 * 1024) && (m[2] === 'textures/block/' ? m[4] === 'png.mcmeta' : m[4] === 'json')) jsonEntries.set(e.name, m);
+    });
+    if(!list.length) throw new Error('这个包里没有 textures/block 下的 PNG');
+    var states = Object.create(null), models = Object.create(null), metadata = new Map();
+    var names = Array.from(jsonEntries.keys());
+    for(var i = 0; i < names.length; i += 500){
+      var json = await call('zip.textBatch', { archiveId:archiveId, names:names.slice(i,i+500) }, TEXTURE_TIMEOUT);
+      if(request !== sourceRequest) return null;
+      Object.entries(json).forEach(function(pair){
+        var m = jsonEntries.get(pair[0]);
+        try{
+          var value = JSON.parse(pair[1]);
+          if(m[2] === 'blockstates/' && value && (value.variants || Array.isArray(value.multipart))) states[m[1] + ':' + m[3]] = value;
+          else if(m[2] === 'models/block/' && value && typeof value === 'object') models[m[1] + ':block/' + m[3]] = value;
+          else if(m[2] === 'textures/block/' && value && value.animation) metadata.set(pair[0].slice(0,-7), value);
+        }catch(_){}
+      });
+    }
+    list.forEach(function(texture){ texture.mcmeta = metadata.get(texture.path) || null; });
+    var localIndex = localModelIndex && await localModelIndex;
+    if(request !== sourceRequest) return null;
+    var base = localIndex && localIndex.format === 'java-block-assets@1' ? localIndex : null;
+    var definitions = Object.keys(states).length || Object.keys(models).length || base ? {
+      format:'java-block-assets@1',
+      states:Object.assign(Object.create(null), base && base.states, states),
+      models:Object.assign(Object.create(null), base && base.models, models)
+    } : localIndex;
+    applyItems(list, { kind:'zip', archiveId:archiveId, mod:name }, definitions);
+    if(!items.length) throw new Error('没有可用的方块');
+    return items.length;
+  }
+  /* 打开工具时优先恢复上次成功保存的包；没有保存包（或恢复失败）再读本地原版。 */
+  async function restoreSavedPack(request){
+    var saved;
     try{
+      saved = await call('pack.restore');
+    }catch(err){
+      if(packApiMissing(err)) return null;
+      console.warn('[block-library] 恢复本地包失败', err);
+      return null;
+    }
+    if(request !== sourceRequest) return null;
+    if(!saved || !saved.archiveId || !Array.isArray(saved.entries)) return null;
+    var name = saved.name || '上次导入的包';
+    q('#srcState').textContent = '由本地包恢复：' + name + '…';
+    try{
+      var count = await loadArchive(saved.archiveId, saved.entries, name, request);
+      if(count == null || request !== sourceRequest) return null;
+      var size = sizeText(saved.size);
+      q('#srcState').textContent = archiveStateText(name, count, '由本地包恢复') + (size ? ' · ' + size : '');
+      return count;
+    }catch(err){
+      if(request !== sourceRequest) return null;
+      console.warn('[block-library] 已保存的本地包恢复失败', err);
+      return null;
+    }
+  }
+  async function loadLocalVanilla(opts){
+    var request = ++sourceRequest;
+    var restoreFirst = !(opts && opts.restore === false);
+    q('#srcState').textContent = restoreFirst ? '检查已保存的本地包…' : '读取本地原版资源清单…';
+    try{
+      if(restoreFirst){
+        var restored = await restoreSavedPack(request);
+        if(request !== sourceRequest) return;
+        if(restored != null) return;
+      }
+      q('#srcState').textContent = '读取本地原版资源清单…';
       var res = await call('net.fetch', { url:'local/vanilla/catalog.json', maxBytes: 64 * 1024 * 1024 });
       var text = new TextDecoder('utf-8').decode(new Uint8Array(res.buffer));
       var data = JSON.parse(text);
@@ -1607,44 +1702,36 @@
     try{
       var buf = await file.arrayBuffer();
       if(request !== sourceRequest) return;
-      var res = await call('zip.read', { buffer:buf });
-      if(request !== sourceRequest) return;
-      var entries = (res && res.entries) || [];
-      var list = [], jsonEntries = new Map(), seen = new Set();
-      entries.forEach(function(e){
-        var m = ASSET_PATH.exec(e.name);
-        if(!m || seen.has(e.name) || m[3].split('/').some(function(s){ return !s || s === '.' || s === '..'; })) return;
-        seen.add(e.name);
-        if(m[2] === 'textures/block/' && m[4] === 'png') list.push({ name:m[3], path:e.name, ns:m[1] });
-        else if(e.size <= 1024 * 1024 && (m[2] === 'textures/block/' ? m[4] === 'png.mcmeta' : m[4] === 'json')) jsonEntries.set(e.name, m);
-      });
-      if(!list.length) throw new Error('这个包里没有 textures/block 下的 PNG');
-      var states = Object.create(null), models = Object.create(null), metadata = new Map();
-      var names = Array.from(jsonEntries.keys());
-      for(var i = 0; i < names.length; i += 500){
-        var json = await call('zip.textBatch', { archiveId:res.archiveId, names:names.slice(i,i+500) }, TEXTURE_TIMEOUT);
-        if(request !== sourceRequest) return;
-        Object.entries(json).forEach(function(pair){
-          var m = jsonEntries.get(pair[0]);
-          try{
-            var value = JSON.parse(pair[1]);
-            if(m[2] === 'blockstates/' && value && (value.variants || Array.isArray(value.multipart))) states[m[1] + ':' + m[3]] = value;
-            else if(m[2] === 'models/block/' && value && typeof value === 'object') models[m[1] + ':block/' + m[3]] = value;
-            else if(m[2] === 'textures/block/' && value && value.animation) metadata.set(pair[0].slice(0,-7), value);
-          }catch(_){}
-        });
+      var res, packApi = true;
+      try{
+        res = await call('pack.prepare', { buffer:buf, name:file.name });
+      }catch(err){
+        if(!packApiMissing(err)) throw err;
+        packApi = false;
+        res = await call('zip.read', { buffer:buf });
       }
-      list.forEach(function(texture){ texture.mcmeta = metadata.get(texture.path) || null; });
-      var localIndex = localModelIndex && await localModelIndex;
       if(request !== sourceRequest) return;
-      var base = localIndex && localIndex.format === 'java-block-assets@1' ? localIndex : null;
-      var definitions = Object.keys(states).length || Object.keys(models).length || base ? {
-        format:'java-block-assets@1',
-        states:Object.assign(Object.create(null), base && base.states, states),
-        models:Object.assign(Object.create(null), base && base.models, models)
-      } : localIndex;
-      var nextSource = { kind:'zip', archiveId:res.archiveId, mod:file.name };
-      applyItems(list, nextSource, definitions);
+      var count = await loadArchive(res.archiveId, (res && res.entries) || [], file.name, request);
+      if(count == null || request !== sourceRequest) return;
+      if(!packApi){
+        q('#srcState').textContent = archiveStateText(file.name, count, '当前环境不支持保存，下次不会恢复');
+        return;
+      }
+      var saved;
+      try{
+        /* 不传 timeout：持久化必须等宿主写完，避免慢盘被前端误判为失败。 */
+        saved = await call('pack.persist', { archiveId:res.archiveId });
+      }catch(err){
+        if(request !== sourceRequest) return;
+        q('#srcState').textContent = archiveStateText(file.name, count, '保存失败，下次不会恢复');
+        toast('已载入，但保存为本地包失败：' + (err.message || err) + '（下次不会恢复）');
+        return;
+      }
+      if(request !== sourceRequest) return;
+      var savedName = (saved && saved.name) || file.name;
+      var savedSize = sizeText(saved && saved.size ? saved.size : file.size);
+      q('#srcState').textContent = archiveStateText(savedName, count, '已保存为本地包') + (savedSize ? ' · ' + savedSize : '');
+      toast('已保存为本地包，下次打开自动恢复');
     }catch(err){
       if(request !== sourceRequest) return;
       q('#srcState').textContent = '读取失败：' + err.message;
@@ -1963,6 +2050,13 @@
   function renderSel(){
     q('#selState').textContent = '已选 ' + selected.size;
     q('#importBtn').disabled = importing || !selected.size;
+    var tempBtn = q('#tempEditBtn');
+    if(tempBtn){
+      tempBtn.disabled = tempEditing || importing || selected.size !== 1;
+      tempBtn.title = selected.size === 1
+        ? '临时编辑当前选中的一个方块，不写入仓库'
+        : '请只选中一个方块后临时编辑';
+    }
   }
   function toggleSlot(id){
     if(selected.has(id)) selected.delete(id); else selected.add(id);
@@ -2034,6 +2128,51 @@
     });
     return { name:it.name, elements:elements, textures:references };
   }
+  /* 复用多选导入的方块卡构造：临时编辑只取单个 it，行为与入库卡一致。 */
+  function buildBlockCard(it){
+    if(!it || !it.texImgs) return null;
+    var tex = {}, materialSlots = new Map();
+    Object.keys(it.map).forEach(function(slot){
+      if(!it.texData[slot]) return;
+      var key = it.modelData ? texName(slot).replace(/[^a-z0-9_]/g, '_') : slot;
+      var target = key;
+      for(var suffix = 2; Object.hasOwn(tex, target); suffix++) target = key + '_' + suffix;
+      materialSlots.set(slot, target);
+      tex[target] = it.texData[slot];
+    });
+    if(!Object.keys(tex).length) return null;
+    var thumb = null;
+    try{ updatePreviewFrames(it, 0); thumb = render3D(it, 128); }catch(_){}
+    var custom = customBlock(it, materialSlots);
+    var card = {
+      name: it.name,
+      meta: 'Minecraft · ' + catLabel(it.cat) + ' · 3D 方块 · ' + it.model,
+      badge: 'MC',
+      type: 'item',
+      block: { model:custom ? 'custom' : it.model, custom:custom, textures:tex }
+    };
+    if(thumb) card.thumb = thumb;
+    var animSlotKeys = Object.keys(it.animSlots || {});
+    if(animSlotKeys.length){
+      var mcmeta = {};
+      animSlotKeys.forEach(function(slot){
+        var target = materialSlots.get(slot);
+        if(target) mcmeta[target] = it.animSlots[slot].mcmeta.animation;
+      });
+      card.block.mcmeta = mcmeta;
+    }
+    if(it.anim && it.texData && it.animSlot){
+      var strip = it.texData[it.animSlot];
+      if(strip){
+        card.full = strip;
+        card.anim = true;
+        card.texSize = { w:it.animSlots[it.animSlot].w, h:it.animSlots[it.animSlot].h, frames:it.frames };
+        card.mcmeta = it.mcmeta || null;
+        card.meta += ' · 动画 ' + it.frames + ' 帧';
+      }
+    }
+    return card;
+  }
   async function importSelected(){
     if(importing) return;
     var picked = items.filter(function(it){ return selected.has(it.id); });
@@ -2048,56 +2187,20 @@
       await ensureTextures(picked, currentSource);
       if(currentSource !== source) return;
       renderGrid();
-      var wsName = (q('#wsName').value || '').trim() || '原版方块';
+      await refreshWorkspaceOptions();
+      var wsSel = q('#wsSelect');
+      var wsId = wsSel && wsSel.value;
+      var wsName = (wsSel && wsSel.selectedOptions[0] && wsSel.selectedOptions[0].dataset.name) || '原版方块';
       var catName = (q('#catName').value || '').trim() || '方块';
       var cards = [], skipped = 0;
       for(var i = 0; i < picked.length; i++){
-        var it = picked[i];
-        if(!it.texImgs){ skipped++; continue; }
-        var tex = {}, materialSlots = new Map();
-        Object.keys(it.map).forEach(function(slot){
-          if(!it.texData[slot]) return;
-          var key = it.modelData ? texName(slot).replace(/[^a-z0-9_]/g, '_') : slot;
-          var target = key;
-          for(var suffix = 2; Object.hasOwn(tex, target); suffix++) target = key + '_' + suffix;
-          materialSlots.set(slot, target);
-          tex[target] = it.texData[slot];
-        });
-        if(!Object.keys(tex).length){ skipped++; continue; }
-        var thumb = null;
-        try{ updatePreviewFrames(it, 0); thumb = render3D(it, 128); }catch(_){}
-        var custom = customBlock(it, materialSlots);
-        var card = {
-          name: it.name,
-          meta: 'Minecraft · ' + catLabel(it.cat) + ' · 3D 方块 · ' + it.model,
-          badge: 'MC',
-          type: 'item',
-          block: { model:custom ? 'custom' : it.model, custom:custom, textures:tex }
-        };
-        if(thumb) card.thumb = thumb;
-        var animSlotKeys = Object.keys(it.animSlots || {});
-        if(animSlotKeys.length){
-          var mcmeta = {};
-          animSlotKeys.forEach(function(slot){
-            var target = materialSlots.get(slot);
-            if(target) mcmeta[target] = it.animSlots[slot].mcmeta.animation;
-          });
-          card.block.mcmeta = mcmeta;
-        }
-        if(it.anim && it.texData && it.animSlot){
-          var strip = it.texData[it.animSlot];
-          if(strip){
-            card.full = strip;
-            card.anim = true;
-            card.texSize = { w:it.animSlots[it.animSlot].w, h:it.animSlots[it.animSlot].h, frames:it.frames };
-            card.mcmeta = it.mcmeta || null;
-            card.meta += ' · 动画 ' + it.frames + ' 帧';
-          }
-        }
+        var card = buildBlockCard(picked[i]);
+        if(!card){ skipped++; continue; }
         cards.push(card);
       }
       if(!cards.length) throw new Error('选中的方块没有读到贴图，可先重试缩略图');
       var res = await call('library.addCards', {
+        workspaceId: wsId || undefined,
         workspaceName: wsName,
         categoryName: catName,
         cards: cards
@@ -2115,6 +2218,41 @@
     }finally{
       importing = false;
       btn.textContent = '导入选中';
+      renderSel();
+    }
+  }
+  /* 临时编辑只针对当前唯一选中的方块；不改 selected，也不调用任何入库/同步 API。 */
+  async function tempEditSelected(){
+    if(tempEditing) return;
+    if(selected.size !== 1){ toast('临时编辑请只选中一个方块'); return; }
+    var target = items.find(function(it){ return selected.has(it.id); });
+    if(!target){ toast('没有找到选中的方块'); return; }
+    var targetId = target.id, currentSource = source;
+    tempEditing = true;
+    renderSel();
+    try{
+      await ensureTextures([target], currentSource);
+      if(currentSource !== source || byId.get(targetId) !== target){
+        toast('方块来源已切换，临时编辑已取消');
+        return;
+      }
+      if(selected.size !== 1 || !selected.has(targetId)){
+        toast('选中项已变化，临时编辑已取消');
+        return;
+      }
+      var card = buildBlockCard(target);
+      if(!card) throw new Error(target.texImgs ? '这个方块没有可用的纹理槽' : '方块纹理尚未加载');
+      var res = await call('assets.editTemporary', { card:card });
+      if(res === false) throw new Error('宿主没有打开临时编辑');
+      toast('已打开临时编辑：' + target.name + '（不会写入仓库）');
+    }catch(err){
+      var msg = String((err && err.message) || err || '未知错误');
+      if(/未知 API[：:]\s*assets\.editTemporary/.test(msg)){
+        msg = '当前宿主不支持临时编辑（assets.editTemporary），请升级宿主';
+      }
+      toast('临时编辑失败：' + msg);
+    }finally{
+      tempEditing = false;
       renderSel();
     }
   }
@@ -2139,14 +2277,46 @@
   function hideTip(){ if(tipEl) tipEl.classList.remove('on'); }
 
   /* ================= 启动 ================= */
+  async function refreshWorkspaceOptions(){
+    var sel = q('#wsSelect');
+    if(!sel) return;
+    var prev = sel.value, list = [], currentId = '', loaded = false;
+    try{
+      var res = await call('library.list');
+      list = (res.workspaces || []).filter(function(w){ return !w.assetLibrary; });
+      currentId = res.current && res.current.id;
+      loaded = true;
+    }catch(_){}
+    if(!loaded) return;
+    sel.innerHTML = '';
+    if(!list.length){
+      var empty = document.createElement('option');
+      empty.value = ''; empty.textContent = '（没有工作区，将新建「原版方块」）';
+      sel.appendChild(empty);
+      return;
+    }
+    list.forEach(function(w){
+      var o = document.createElement('option');
+      o.value = w.id;
+      o.textContent = w.name;
+      o.dataset.name = w.name;
+      sel.appendChild(o);
+    });
+    var pick = list.find(function(w){ return w.id === prev; })
+      || list.find(function(w){ return w.name === '原版方块'; })
+      || list.find(function(w){ return w.id === currentId; })
+      || list[0];
+    sel.value = pick.id;
+  }
   async function boot(){
     renderCats();
     renderGrid();
     renderSel();
+    await refreshWorkspaceOptions();
     await loadLocalVanilla();
   }
 
-  q('#localBtn').addEventListener('click', loadLocalVanilla);
+  q('#localBtn').addEventListener('click', function(){ loadLocalVanilla({ restore:false }); });
   q('#file').addEventListener('change', function(e){
     var f = e.target.files && e.target.files[0];
     e.target.value = '';
@@ -2230,6 +2400,7 @@
     renderSel();
   });
   q('#importBtn').addEventListener('click', importSelected);
+  q('#tempEditBtn').addEventListener('click', tempEditSelected);
   window.addEventListener('resize', hideTip);
 })();
 </script>

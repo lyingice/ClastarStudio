@@ -260,16 +260,20 @@ const PWImport = (() => {
     });
     if(!ws.cats.length) getCat(ws, '其他图片');
     S.wsId = ws.id; S.folder = null; S.query = '';
-    saveData();
+    const saved = saveData();
     renderWorkspaces();
     const t = activeTab();
     if(!t || t.kind !== 'home') newTab('home', '首页'); else renderContent();
     renderStatus();
 
     const cats = ws.cats.filter(c => c.cards.length).map(c => c.name + ' ' + countCards(c)).join(' · ');
-    toast('已导入 ' + imported + ' 项到「' + ws.name + '」' + (failed ? '，失败 ' + failed : ''));
-    if(cats) setTimeout(() => toast(cats), 700);
-    return { wsId: ws.id, workspaceName: ws.name, imported, failed, total: pngs.length };
+    if(saved){
+      toast('已导入 ' + imported + ' 项到「' + ws.name + '」' + (failed ? '，失败 ' + failed : ''));
+      if(cats) setTimeout(() => toast(cats), 700);
+    }else{
+      toast('已打开「' + ws.name + '」，但未保存到本地。请先导出备份，再关闭软件。');
+    }
+    return { wsId: ws.id, workspaceName: ws.name, imported, failed, total: pngs.length, saved };
   }
 
   function countCards(cat){
@@ -282,6 +286,7 @@ const PWImport = (() => {
   function libraryAssetTexture(asset){
     if(asset.kind === 'texture') return asset.card;
     if(asset.kind === 'block') return blockMaterialCard(asset.card.block, asset.slot);
+    if(asset.kind === 'create') return {mcmeta:asset.card.create.slots[asset.slot]?.mcmeta};
     return {};
   }
 
@@ -309,6 +314,8 @@ const PWImport = (() => {
           } else if(c.block){
             const t = c.block.textures || {};
             Object.keys(t).forEach(k => { if(t[k]) push(t[k], 'block', k, k); });
+          } else if(Array.isArray(c.create?.slots)){
+            c.create.slots.forEach((slot, i) => { if(slot?.data) push(slot.data, 'create', i, slot.label || slot.id || '材质'); });
           } else {
             const url = c.full || c.thumb;
             if(url) push(url, 'texture', null, '');
@@ -318,14 +325,14 @@ const PWImport = (() => {
       });
     });
     if(typeof PWAssets !== 'undefined' && PWAssets.localAssets){
-      PWAssets.localAssets().forEach(x => {
-        const card = x.card;
-        const url = (card.ref && card.ref.localURL) || card.full || card.thumb;
-        if(!url) return;
+      PWAssets.localAssets().forEach(({card, cat}) => {
+        const url = card.ref.localURL || card.full || card.thumb || null;
+        if(!url && !card.packId) return;
         out.push({
-          url, kind:'texture', slot:null, label:'本地原版', card,
-          ws:{ name:'原版素材' }, cat:{ name:'原版' }, folder:null,
-          name:card.name
+          url, kind:'texture', slot:null, label:card.ref.path, card,
+          ws:{name:card.packId ? card.ref.source : '原版素材'}, cat, folder:null,
+          name:card.name,
+          makeUrl:card.packId ? () => PWAssets.packTextureURL(card) : null
         });
       });
     }
@@ -344,9 +351,11 @@ const PWImport = (() => {
     mask.innerHTML =
       '<div class="pack-dlg picker-dlg" role="dialog" aria-label="从仓库选择素材">' +
         '<div class="pack-head"><div><h3>' + esc(opts.title || '从仓库选择素材') + '</h3>' +
-          '<p>共 <b>' + all.length + '</b> 张可用图片 · 点一张即可导入</p></div>' +
+          '<p>共 <b>' + all.length + '</b> 张可用图片</p></div>' +
           '<button class="pack-x" data-close title="关闭">✕</button></div>' +
-        '<div class="picker-search"><input id="libPickQ" placeholder="搜索作品 / 工作区…" autocomplete="off"></div>' +
+        '<div class="picker-search"><input id="libPickQ" placeholder="搜索作品 / 工作区…" autocomplete="off">' +
+          (opts.onTemporary ? '<select id="libPickMode" aria-label="素材使用方式"><option value="import">导入当前编辑器</option><option value="temporary">临时编辑副本</option></select>' : '') +
+        '</div>' +
         '<div class="picker-grid" id="libPickGrid"></div>' +
         '<div class="pack-foot"><span class="picker-hint">只显示仓库里已经有图片的纹理 / 材质 / 盔甲层</span>' +
           '<button class="btn light" data-close>取消</button></div>' +
@@ -357,7 +366,8 @@ const PWImport = (() => {
     mask.addEventListener('pointerdown', e => { if(e.target === mask) close(); });
     const grid = mask.querySelector('#libPickGrid');
     const input = mask.querySelector('#libPickQ');
-    let query = '';
+    const mode = mask.querySelector('#libPickMode');
+    let query = '', loading = false;
     if(!all.length){
       grid.innerHTML = '<div class="picker-empty">仓库里还没有可用图片。<br>先导入 PNG，或新建一张纹理。</div>';
     }
@@ -370,7 +380,8 @@ const PWImport = (() => {
       }
       grid.innerHTML = list.slice(0, 300).map((a, i) =>
         '<button type="button" class="pick-item" data-i="' + all.indexOf(a) + '" title="' + esc(a.ws.name + ' / ' + a.name) + '">' +
-          '<span class="pick-thumb">' + texturePreviewHTML(libraryAssetTexture(a), a.kind === 'texture' ? a.card.thumb || a.url : a.url || a.card.thumb, {lazy:true, full:a.url}) + '</span>' +
+          '<span class="pick-thumb">' + (a.card.packId ? PWAssets.packPreviewHTML(a.card)
+            : texturePreviewHTML(libraryAssetTexture(a), a.kind === 'texture' ? a.card.thumb || a.url : a.url || a.card.thumb, {lazy:true, full:a.url})) + '</span>' +
           '<span class="pick-info"><b>' + esc(a.name) + '</b><span>' + esc(a.ws.name) + ' · ' + esc(a.cat.name) + '</span></span>' +
           '<span class="pick-kind">' + esc(a.kind === 'armor' ? '盔甲层' : a.kind === 'composite' ? '复合面' : a.kind === 'atlas' ? '复合整图' : a.kind === 'block' ? '方块材质' : '纹理') + '</span>' +
         '</button>').join('');
@@ -380,21 +391,30 @@ const PWImport = (() => {
     input.addEventListener('input', () => { query = input.value; render(); });
     grid.addEventListener('click', async e => {
       const b = e.target.closest('[data-i]');
-      if(!b) return;
+      if(!b || loading) return;
       const asset = all[+b.dataset.i];
       if(!asset) return;
+      const temporary = mode?.value === 'temporary';
+      const stillCurrent = () => mask.isConnected && b.isConnected;
+      loading = b.disabled = true;
+      input.disabled = true;
+      if(mode) mode.disabled = true;
       try{
-        if(!asset.url && asset.makeUrl){
-          b.disabled = true;
-          asset.url = await asset.makeUrl();
-        }
+        if(!asset.url && asset.makeUrl) asset.url = await asset.makeUrl();
+        if(!stillCurrent()) return;
         if(!asset.url) throw new Error('这张图还没有可用的图片');
-        close();
-        opts.onPick && opts.onPick(asset);
+        if(temporary){
+          if(await opts.onTemporary(asset, stillCurrent)) close();
+        }else{
+          close();
+          await opts.onPick?.(asset);
+        }
       }catch(err){
-        console.error(err);
-        b.disabled = false;
-        toast('读取失败：' + (err.message || err));
+        if(!temporary || stillCurrent()) toast((temporary ? '打开临时编辑失败：' : '读取失败：') + (err.message || err));
+      }finally{
+        loading = b.disabled = false;
+        input.disabled = false;
+        if(mode) mode.disabled = false;
       }
     });
     setTimeout(() => input.focus(), 30);
@@ -412,6 +432,8 @@ const PWImport = (() => {
     /* 拖入 ZIP 或一次拖入多张 PNG */
     window.addEventListener('drop', e => {
       if(!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
+      /* window 捕获先于素材库面板。素材库自己接收归档和图片。 */
+      if(e.target.closest?.('.asset-pane')) return;
       const files = [...e.dataTransfer.files];
       const zips = files.filter(f => /\.zip$/i.test(f.name) || f.type === 'application/zip');
       if(zips.length){

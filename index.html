@@ -21,6 +21,7 @@
 <link rel="stylesheet" href="styles/models.css">
 <link rel="stylesheet" href="styles/agent.css">
 <link rel="stylesheet" href="styles/tutorial.css">
+<link rel="stylesheet" href="styles/mod-workspace.css">
 </head>
 <body>
 <div class="app">
@@ -36,7 +37,7 @@
       <div class="names"><b>像素工坊</b><i>PIXEL WORKSHOP</i></div>
     </div>
     <div class="tb-sep"></div>
-    <span class="chip" id="verChip">v1.1.3</span>
+    <span class="chip" id="verChip">v1.1.4</span>
     <div class="tb-right">
       <button class="btn sm tb-tut" id="btnTutorial" data-tip="使用教程（新手引导与全功能手册）">教程</button>
       <button class="icon-btn" id="btnInfo" data-tip="关于">i</button>
@@ -70,12 +71,17 @@
       <section class="rail-group active" data-rail-group="workspaces">
         <div class="rail-group-head">
           <button type="button" class="rail-fold" data-rail-fold="workspaces" aria-expanded="true">
-            <i class="fold-tri">▾</i><b>工作区</b><em class="rail-count" id="wsCount"></em>
+            <i class="fold-tri">▾</i><b>创作工作区</b><em class="rail-count" id="wsCount"></em>
           </button>
-          <button type="button" class="rail-mini" id="wsAdd" title="新建工作区">＋</button>
+          <button type="button" class="rail-mini" id="wsAdd" title="新建创作工作区">＋</button>
         </div>
         <div class="rail-group-body" data-rail-body="workspaces">
           <div id="wsList"></div>
+          <div class="mod-rail">
+            <b>模组工作区</b>
+            <div id="modWsList"></div>
+            <button type="button" class="nav sm" id="modWsAdd"><span class="ico" data-icon="plus" data-size="14"></span>关联模组</button>
+          </div>
         </div>
       </section>
 
@@ -137,7 +143,6 @@
           <button class="nav sm" id="quickZip"><span class="ico" data-icon="folder" data-size="14"></span>导入资源包 ZIP</button>
           <button class="nav sm" id="quickPack"><span class="ico" data-icon="box" data-size="14"></span>导出资源包</button>
           <button class="nav sm" id="quickDshBridge"><span class="ico" data-icon="ai" data-size="14"></span>DSH 资产索引</button>
-          <button class="nav sm" id="quickRecolor" data-ext-tool="recolor"><span class="ico" data-icon="brush" data-size="14"></span>一键换色</button>
           <button class="nav sm" id="quickVariant" data-ext-tool="variant-lab"><span class="ico" data-icon="shape" data-size="14"></span>变种工坊</button>
         </div>
       </section>
@@ -254,6 +259,8 @@ fetch("src/vendor/three.min.js").then(function(r){ return r.ok ? r.text() : ""; 
 <script src="src/embedded/block.js"></script>
 <script src="src/embedded/color.js"></script>
 <script src="src/shell/archive.js"></script>
+<script src="src/shell/pack-convert.js"></script>
+<script src="src/shell/local-packs.js"></script>
 <script src="src/shell/core.js"></script>
 <script src="src/shell/library.js"></script>
 <script src="src/shell/importer.js"></script>
@@ -267,6 +274,7 @@ fetch("src/vendor/three.min.js").then(function(r){ return r.ok ? r.text() : ""; 
 <script src="src/shell/models-create.js"></script>
 <script src="src/shell/model-view.js"></script>
 <script src="src/shell/models.js"></script>
+<script src="src/shell/recent-colors.js"></script>
 <script src="src/shell/editors.js"></script>
 <script src="src/shell/color-picker.js"></script>
 <script src="src/shell/recolor.js"></script>
@@ -284,6 +292,9 @@ fetch("src/vendor/three.min.js").then(function(r){ return r.ok ? r.text() : ""; 
 <script src="src/shell/tutorial-render.js"></script>
 <script src="src/shell/tutorial.js"></script>
 <script src="src/shell/sidebar.js"></script>
+<script src="src/shell/mod-workspace-fs.js"></script>
+<script src="src/shell/mod-workspace-ui.js"></script>
+<script src="src/shell/mod-workspace.js"></script>
 <script src="src/shell/structure-nbt.js"></script>
 <script src="src/vendor/three.min.js"></script>
 <script src="src/shell/init.js"></script>

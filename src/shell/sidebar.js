@@ -179,10 +179,6 @@ function sidebarQuickImport(){
   const input = $('#filePick');
   if(input) input.click();
 }
-function sidebarQuickRecolor(){
-  closeDrawers();
-  openRecolorTool();
-}
 function sidebarQuickZip(){
   closeDrawers();
   const input = $('#zipPick');

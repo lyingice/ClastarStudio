@@ -23,6 +23,8 @@ index.html
 | `src/shell/sidebar.js` | 左右面板、拖拽宽度、折叠状态、移动端抽屉 |
 | `src/shell/editors.js` | 内嵌编辑器挂载、iframe 消息桥、3D 预览、设置、关于 |
 | `src/shell/archive.js` | ZIP Store/Deflate 读写、下载、安全文件名 |
+| `src/shell/pack-convert.js` | 从 JAR / ZIP 筛选素材并转换为本地包 |
+| `src/shell/local-packs.js` | 本地转换包的保存、读取和移除 |
 | `src/shell/importer.js` | 智能 ZIP 导入、资源包分类、仓库素材选择器 |
 | `src/shell/exporter.js` | 多选资源包构建、路径映射、`pack.mcmeta`/`pack.png` |
 | `src/shell/recolor.js` | 调色板提取、预设、精确/聚类换色、预览与写回 |
@@ -82,14 +84,22 @@ workspace[]
 
 - 编辑器载入后的主题/布局同步
 - 保存回仓库时从编辑器读取快照
-- 一键换色、一键光源、彩色渐变等扩展面板的显隐
+- 画布置换、一键光源、彩色渐变等扩展面板的显隐
 - 快捷键定义下发与键位更新
 
 这种隔离方式让每个编辑器可以独立维护自己的 UI 和画布状态，同时保持外壳轻量。
 
+## 本地 JAR / ZIP 素材包
+
+普通素材库转换符合导入规则的 PNG，保留原尺寸与配套的 `.png.mcmeta`。多个包可同时保留，移除指定包需确认。MC 方块素材库和机械动力方块扩展恢复各自最近成功载入并保存的本地包。
+
+桌面版将转换结果保存在应用数据目录的 `local/imports/`，单包上限 128 MiB，总量上限 2 GiB。网页版将转换结果保存在 IndexedDB，总量上限 512 MiB，按站点和浏览器配置档隔离。旧仓库 `local/` 素材工具仍兼容。转换不保存或运行 Java 类，不修改原 JAR 或工程，也不上传素材。
+
 ## ZIP 与资源包
 
 ### 导入
+
+首页资源包 ZIP 和模型集沿用各自现有的持久化方式。
 
 智能 ZIP 导入会解析 `assets/<namespace>/textures/...`，按目录识别：
 
@@ -202,7 +212,7 @@ GitHub Actions 在每次 push / pull request 时运行同样检查，并启动�
 
 纯静态模式下：
 - 无 /api/llm 代理，AI 助手自动降级为浏览器直连（需服务商允许 CORS）
-- local/ 素材包不存在，素材库与 Create 扩展静默降级为手动导入
+- 支持直接导入本地 JAR / ZIP，转换包保存在当前站点的 IndexedDB 中
 - Service Worker 正常注册（HTTPS），PWA 可安装
 
 ## 桌面壳（Tauri v2）
@@ -214,9 +224,16 @@ GitHub Actions 在每次 push / pull request 时运行同样检查，并启动�
 3. 运行时 `src/server.rs` 在 127.0.0.1 随机端口启动内嵌 HTTP（静态服务 + /api/llm 代理，安全模型对齐 serve.py）
 4. WebView2 窗口加载 `http://127.0.0.1:<port>/`
 
-使用回环 HTTP 而非 file:// 或 tauri:// 的原因：init.js 仅在 http:/https: 下注册 SW；Blockbench 桥接 allowedOrigin() 只放行 lyingice.github.io 与 localhost；/api/llm 需要 HTTP 语义。因此桌面端与网页端行为完全一致。
+使用回环 HTTP 而非 file:// 或 tauri:// 的原因：init.js 仅在 http:/https: 下注册 SW；Blockbench 桥接 allowedOrigin() 只放行 lyingice.github.io 与 localhost；/api/llm 需要 HTTP 语义。两端共享创作代码，只有桌面版可写回工程。
 
 `.github/workflows/desktop.yml` 在打 v* tag 时自动构建 Windows NSIS 安装包并上传 Release。构建需 Rust MSVC target、Node 20+、Python 3.9+、WebView2 Runtime。首次 `cargo install tauri-cli --version "^2"`。
+
+## 模组纹理工作区
+
+- `mod-workspace.js` 管理目录授权、磁盘基线和本地草稿。IndexedDB 分开存目录绑定、轻量状态标记及画布文档；工程 PNG 按需读取，旧创作工作区仍使用原有存档，不迁移、不复制整个模组。
+- `mod-workspace-ui.js` 显示纹理、原图 / 草稿和写回预检。`editors.js` 复用纹理画布的图层、动画和 PNG 序列化。编辑后只保存草稿，确认写回已绑定路径后才调用适配器。
+- `mod-workspace-fs.js` 按运行环境选择目录适配器。浏览器只能读取授权目录；桌面由 WebView2 专用会话调用回环 API，用户用系统目录选择器授权直属 `assets` 的根。工程接口不经 DSH 或扩展 RPC。
+- 原生写回只接受授权资源根下已存在的 `assets/<namespace>/textures/...png`，可更新同名 `.png.mcmeta`，不会删除已有 sidecar。PNG 和 sidecar 一起参与指纹校验，内容一致时不重写。两个文件不能由文件系统一次提交，失败时会报告并尝试恢复已写部分。
 
 ## 本地素材内容包
 

@@ -218,12 +218,9 @@ function recolorPaletteState(){
   }catch(e){}
   return { list, active:list.some(p => p.id === active) ? active : (list[0] && list[0].id) };
 }
-function recolorRecentColors(){
-  try{
-    const arr = JSON.parse(localStorage.getItem('pixelWorkshop_recentColors_v1') || '[]');
-    return Array.isArray(arr) ? arr.filter(h => recolorHexToRgb(h)).slice(0,12) : [];
-  }catch(e){ return []; }
-}
+document.addEventListener('pw-recent-colors-change', () => {
+  S.tabs.filter(t => t.kind === 'recolor').forEach(recolorRenderRecent);
+});
 
 /* ---------------- 纹理资产 ---------------- */
 function recolorCardAssets(card, ws){
@@ -259,6 +256,13 @@ function recolorCardAssets(card, ws){
   if(card.armor && card.armor.textures && typeof card.armor.textures === 'object'){
     Object.keys(card.armor.textures).forEach(key => {
       add('armor:' + key, '盔甲 · ' + (RECOLOR_ARMOR_NAMES[key] || key), card.armor.textures[key], 'armor');
+    });
+  }
+  if(card.create && Array.isArray(card.create.slots)){
+    card.create.slots.forEach(slot => {
+      const key = createSlotKey(slot);
+      if(!key) return;
+      add('create:' + key, '机械动力 · ' + (slot.label || slot.id || key), slot.data, 'create');
     });
   }
   return list;
@@ -452,6 +456,8 @@ function recolorPageHTML(){
     <div class="content-head rec-head">
       <div class="crumbs"><b>一键换色</b><span>三步完成 · 改完还能撤销</span></div>
       <div class="tools">
+        <button class="btn sm" id="recBack" disabled>返回画布</button>
+        <button class="btn sm" id="recFloat" disabled>悬浮窗</button>
         <button class="btn sm" id="recUndo" disabled>撤销上次应用</button>
         <button class="btn pri" id="recApplyTop" disabled>应用并保存</button>
       </div>
@@ -491,12 +497,17 @@ function recolorPageHTML(){
             <div class="rec-canvas-row" id="recCanvasRow" data-view="side">
               <figure data-view="before">
                 <figcaption>原图</figcaption>
-                <div class="rec-canvas-box"><canvas id="recBefore"></canvas></div>
+                <div class="rec-canvas-box"><canvas id="recBefore"></canvas><canvas class="rec-region-overlay" id="recBeforeRegion"></canvas></div>
               </figure>
               <figure data-view="after">
                 <figcaption>换色后</figcaption>
-                <div class="rec-canvas-box"><canvas id="recAfter"></canvas></div>
+                <div class="rec-canvas-box"><canvas id="recAfter"></canvas><canvas class="rec-region-overlay" id="recAfterRegion"></canvas></div>
               </figure>
+            </div>
+            <div class="rec-region-bar">
+              <span id="recRegionLabel">范围：全图</span>
+              <button type="button" class="btn sm" id="recRegionClear" disabled>清除选区</button>
+              <span class="rec-muted">在原图上拖拽框选，只改框内像素</span>
             </div>
             <div class="rec-statline">
               <span id="recStats">等待纹理…</span>
@@ -610,6 +621,10 @@ function recolorState(t){
     truncated: false,
     changed: 0,
     result: null,
+    region: null,
+    regionNorm: t.payload && t.payload.region || null,
+    dragStart: null,
+    dragRegion: null,
     palettes: pal.list,
     paletteId: pal.active,
     lastApply: null,
@@ -636,11 +651,93 @@ function mountRecolor(t, host){
   recolorRefreshAssets(t, true);
 }
 
+function recolorTargetTab(t){
+  const st = recolorState(t);
+  const cardId = st.asset && st.asset.cardId;
+  if(!cardId) return null;
+  return S.tabs.find(x => x.id !== t.id && x.payload && x.payload.id === cardId &&
+    ['tex','ctex','anim','block','composite','entity'].includes(x.kind)) || null;
+}
+function recolorUpdateCanvasButtons(t){
+  const st = recolorState(t);
+  const pane = t._pane;
+  if(!pane) return;
+  const q = s => pane.querySelector(s);
+  const can = !!recolorTargetTab(t);
+  const back = q('#recBack'), float = q('#recFloat');
+  if(back) back.disabled = !can;
+  if(float){
+    float.disabled = !can;
+    float.textContent = pane.classList.contains('rec-float') ? '收起悬浮' : '悬浮窗';
+  }
+}
+function recolorBackToCanvas(t){
+  const target = recolorTargetTab(t);
+  if(target){ activateTab(target.id); return true; }
+  const st = recolorState(t);
+  if(st.asset && st.asset.cardId && typeof openCard === 'function'){
+    openCard(st.asset.cardId);
+    return true;
+  }
+  toast('原画布标签已关闭，无法返回');
+  return false;
+}
+function recolorBindFloatDrag(t){
+  const pane = t._pane;
+  if(!pane) return;
+  const head = pane.querySelector('.rec-head');
+  if(!head || head.dataset.floatDrag) return;
+  head.dataset.floatDrag = '1';
+  let drag = null;
+  head.addEventListener('pointerdown', e => {
+    if(e.target.closest('button') || !pane.classList.contains('rec-float')) return;
+    const r = pane.getBoundingClientRect();
+    drag = { dx:e.clientX - r.left, dy:e.clientY - r.top };
+    try{ head.setPointerCapture(e.pointerId); }catch(_){}
+    e.preventDefault();
+  });
+  head.addEventListener('pointermove', e => {
+    if(!drag) return;
+    const r = pane.getBoundingClientRect();
+    const left = Math.max(4, Math.min(innerWidth - r.width - 4, e.clientX - drag.dx));
+    const top = Math.max(4, Math.min(innerHeight - 44, e.clientY - drag.dy));
+    pane.style.left = left + 'px';
+    pane.style.top = top + 'px';
+    pane.style.right = 'auto';
+    pane.style.bottom = 'auto';
+    e.preventDefault();
+  });
+  const stop = () => { drag = null; };
+  head.addEventListener('pointerup', stop);
+  head.addEventListener('pointercancel', stop);
+}
+function recolorToggleFloat(t){
+  const pane = t._pane;
+  if(!pane) return;
+  if(pane.classList.contains('rec-float')){
+    pane.classList.remove('rec-float');
+    pane.style.left = pane.style.top = pane.style.right = pane.style.bottom = '';
+    activateTab(t.id);
+    recolorUpdateCanvasButtons(t);
+    return;
+  }
+  const target = recolorTargetTab(t);
+  if(!target){ toast('原画布标签已关闭，无法悬浮对照'); return; }
+  pane.classList.add('rec-float');
+  pane.style.left = pane.style.top = '';
+  pane.style.right = '18px';
+  pane.style.bottom = '18px';
+  recolorBindFloatDrag(t);
+  recolorUpdateCanvasButtons(t);
+  activateTab(target.id);
+}
 function recolorBind(t, pane){
   const q = s => pane.querySelector(s);
   const on = (el, ev, fn) => { if(el) el.addEventListener(ev, fn); };
 
   on(q('#recAsset'), 'change', e => recolorLoadAsset(t, e.target.value, { auto:true }));
+  on(q('#recBack'), 'click', () => recolorBackToCanvas(t));
+  on(q('#recFloat'), 'click', () => recolorToggleFloat(t));
   on(q('#recRefresh'), 'click', () => {
     recolorRefreshAssets(t, true);
     toast('已刷新纹理列表');
@@ -655,6 +752,57 @@ function recolorBind(t, pane){
       recolorRenderViewMode(t);
     });
   });
+  on(q('#recRegionClear'), 'click', () => {
+    const st = recolorState(t);
+    st.region = null;
+    st.regionNorm = null;
+    st.dragStart = null;
+    st.dragRegion = null;
+    recolorRenderPreview(t);
+    toast('已恢复整张纹理换色');
+  });
+  [q('#recBefore'), q('#recAfter')].forEach(canvas => {
+    if(!canvas) return;
+    const endDrag = () => {
+      const st = recolorState(t);
+      if(!st.dragStart) return;
+      if(st.dragRegion) st.region = Object.assign({}, st.dragRegion);
+      st.regionNorm = null;
+      st.dragStart = null;
+      st.dragRegion = null;
+      recolorRenderPreview(t);
+    };
+    on(canvas, 'pointerdown', e => {
+      if(e.button !== 0) return;
+      const st = recolorState(t);
+      if(!st.imageData) return;
+      const p = recolorCanvasPoint(canvas, st, e);
+      if(!p) return;
+      st.dragStart = p;
+      st.dragRegion = { x:p.x, y:p.y, w:1, h:1 };
+      try{ canvas.setPointerCapture(e.pointerId); }catch(_){}
+      recolorDrawRegionOverlays(t);
+      e.preventDefault();
+    });
+    on(canvas, 'pointermove', e => {
+      const st = recolorState(t);
+      if(!st.dragStart || !st.imageData) return;
+      const p = recolorCanvasPoint(canvas, st, e);
+      if(!p) return;
+      st.dragRegion = recolorRegionFromPoints(st.dragStart, p);
+      recolorDrawRegionOverlays(t);
+      e.preventDefault();
+    });
+    on(canvas, 'pointerup', endDrag);
+    on(canvas, 'pointercancel', endDrag);
+  });
+  if(typeof ResizeObserver === 'function'){
+    const ro = new ResizeObserver(() => {
+      if(!pane.isConnected){ ro.disconnect(); return; }
+      recolorDrawRegionOverlays(t);
+    });
+    [q('#recBefore'), q('#recAfter')].forEach(c => { if(c) ro.observe(c); });
+  }
   pane.querySelectorAll('[data-preset]').forEach(btn => {
     on(btn, 'click', () => {
       const st = recolorState(t);
@@ -828,6 +976,8 @@ function recolorLoadAsset(t, id, opts){
     return;
   }
   const seq = ++st.loadSeq;
+  const prevRegion = st.region ? Object.assign({}, st.region) : null;
+  const prevW = st.width, prevH = st.height;
   st.assetId = id;
   st.asset = asset;
   st.selected = -1;
@@ -849,6 +999,10 @@ function recolorLoadAsset(t, id, opts){
     st.imageData = imageData;
     st.width = w;
     st.height = h;
+    st.region = recolorRegionFromNorm(st);
+    if(!st.region && prevRegion && prevW === w && prevH === h) st.region = prevRegion;
+    st.dragStart = null;
+    st.dragRegion = null;
     const extracted = recolorExtract(imageData, st.mode, st.clusterCount);
     st.colors = extracted.colors;
     st.unique = extracted.unique;
@@ -905,6 +1059,7 @@ function recolorRenderAll(t){
   recolorRenderRows(t);
   recolorRenderPalette(t);
   recolorRenderPreview(t);
+  recolorUpdateCanvasButtons(t);
   q('#recUndo').disabled = !(st.lastApply && st.lastApply.assetId === st.assetId);
 }
 
@@ -915,6 +1070,7 @@ function recolorRenderViewMode(t){
   const row = pane.querySelector('#recCanvasRow');
   if(row) row.dataset.view = st.viewMode;
   pane.querySelectorAll('[data-rec-view]').forEach(b => b.classList.toggle('on', b.dataset.recView === st.viewMode));
+  requestAnimationFrame(() => recolorDrawRegionOverlays(t));
 }
 
 function recolorRenderRows(t){
@@ -949,7 +1105,7 @@ function recolorOpenRowPicker(t, i, anchor){
   const m = st.mapping[i];
   if(!m || !window.PWColorPicker) return;
   const current = st.palettes.find(p => p.id === st.paletteId) || st.palettes[0];
-  const swatches = (current ? current.colors : []).concat(recolorRecentColors());
+  const swatches = current ? current.colors : [];
   st.selected = i;
   const pane = t._pane;
   if(pane) pane.querySelectorAll('.rec-row').forEach(r => r.classList.toggle('sel', +r.dataset.recRow === i));
@@ -1027,13 +1183,17 @@ function recolorRenderPalette(t){
       `<button type="button" class="rec-swatch" data-rec-hex="${hex}" style="background:${hex}" title="${hex.toUpperCase()}"></button>`
     ).join('') : '<span class="rec-muted">没有色卡颜色</span>';
   }
-  const recent = recolorRecentColors();
-  const rbox = pane.querySelector('#recRecent');
-  if(rbox){
-    rbox.innerHTML = recent.length ? recent.map(hex =>
-      `<button type="button" class="rec-swatch small" data-rec-hex="${hex}" style="background:${hex}" title="${hex.toUpperCase()}"></button>`
-    ).join('') : '<span class="rec-muted">还没有最近颜色</span>';
-  }
+  recolorRenderRecent(t);
+}
+function recolorRenderRecent(t){
+  const rbox = t._pane?.querySelector('#recRecent');
+  if(!rbox) return;
+  const hide = PWRecentColors.config().mode === 'off';
+  rbox.parentElement.hidden = hide;
+  const recent = PWRecentColors.colors();
+  rbox.innerHTML = recent.length ? recent.map(hex =>
+    `<button type="button" class="rec-swatch small" data-rec-hex="${hex}" style="background:${hex}" title="${hex.toUpperCase()}"></button>`
+  ).join('') : '<span class="rec-muted">还没有最近颜色</span>';
 }
 
 function recolorApplyPreset(t, presetId, announce){
@@ -1101,6 +1261,7 @@ function recolorPickPaletteColor(t, hex){
   recolorRenderRows(t);
   if(next >= 0) recolorPaintRow(t, next);
   recolorRenderPreview(t);
+  PWRecentColors.remember(hex);
 }
 
 function recolorFillFromPalette(t){
@@ -1124,6 +1285,28 @@ function recolorFillFromPalette(t){
 }
 
 /* ---------------- 预览与替换 ---------------- */
+function recolorRegionFromNorm(st){
+  const r = st.regionNorm;
+  st.regionNorm = null;
+  if(!r || !st.width || !st.height) return null;
+  const x = Math.max(0, Math.min(st.width - 1, Math.floor((+r.x || 0) * st.width)));
+  const y = Math.max(0, Math.min(st.height - 1, Math.floor((+r.y || 0) * st.height)));
+  const x2 = Math.max(x + 1, Math.min(st.width, Math.ceil(((+r.x || 0) + (+r.w || 0)) * st.width)));
+  const y2 = Math.max(y + 1, Math.min(st.height, Math.ceil(((+r.y || 0) + (+r.h || 0)) * st.height)));
+  return { x, y, w:x2 - x, h:y2 - y };
+}
+function recolorCanvasPoint(canvas, st, e){
+  const rect = canvas.getBoundingClientRect();
+  if(!rect.width || !rect.height) return null;
+  return {
+    x:Math.max(0, Math.min(st.width - 1, Math.floor((e.clientX - rect.left) / rect.width * st.width))),
+    y:Math.max(0, Math.min(st.height - 1, Math.floor((e.clientY - rect.top) / rect.height * st.height)))
+  };
+}
+function recolorRegionFromPoints(a, b){
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, w:Math.abs(a.x - b.x) + 1, h:Math.abs(a.y - b.y) + 1 };
+}
 function recolorCompute(st){
   const src = st.imageData;
   const out = new Uint8ClampedArray(src.data);
@@ -1131,10 +1314,15 @@ function recolorCompute(st){
     .filter(m => m.target && recolorHexToRgb(m.target))
     .map(m => ({ from: recolorHexToRgb(m.source), to: recolorHexToRgb(m.target) }));
   if(!active.length) return { imageData:new ImageData(out, src.width, src.height), changed:0 };
+  const region = st.region;
+  const w = src.width;
   let changed = 0;
   const tol = st.mode === 'cluster' ? 255 : st.tolerance;
   const tol2 = tol * tol;
   for(let i=0;i<out.length;i+=4){
+    const pi = i >> 2;
+    const x = pi % w, y = (pi / w) | 0;
+    if(region && (x < region.x || y < region.y || x >= region.x + region.w || y >= region.y + region.h)) continue;
     if(out[i+3] < 128) continue;
     const px = { r:out[i], g:out[i+1], b:out[i+2] };
     if(st.mode === 'cluster'){
@@ -1177,6 +1365,33 @@ function recolorSizeCanvas(canvas, w, h){
     canvas.style.height = 'auto';
   }
 }
+function recolorDrawRegionOverlays(t){
+  const st = recolorState(t);
+  const pane = t._pane;
+  if(!pane || !st.imageData) return;
+  const q = s => pane.querySelector(s);
+  const region = st.dragRegion || st.region;
+  [['#recBefore', '#recBeforeRegion'], ['#recAfter', '#recAfterRegion']].forEach(([baseSel, ovSel]) => {
+    const base = q(baseSel), ov = q(ovSel);
+    if(!base || !ov) return;
+    ov.width = st.width;
+    ov.height = st.height;
+    const br = base.getBoundingClientRect();
+    ov.style.width = br.width + 'px';
+    ov.style.height = br.height + 'px';
+    const g = ov.getContext('2d');
+    g.clearRect(0, 0, ov.width, ov.height);
+    if(!region || !br.width || !br.height) return;
+    const line = Math.max(1, Math.round(Math.max(st.width, st.height) / 128));
+    g.fillStyle = 'rgba(76,154,42,.22)';
+    g.fillRect(region.x, region.y, region.w, region.h);
+    g.strokeStyle = '#8ee04b';
+    g.lineWidth = line;
+    g.setLineDash([Math.max(2, line * 2), Math.max(2, line)]);
+    g.strokeRect(region.x + line / 2, region.y + line / 2, Math.max(1, region.w - line), Math.max(1, region.h - line));
+    g.setLineDash([]);
+  });
+}
 function recolorRenderPreview(t){
   const st = recolorState(t);
   const pane = t._pane;
@@ -1193,15 +1408,23 @@ function recolorRenderPreview(t){
   after.getContext('2d').putImageData(result.imageData, 0, 0);
   recolorSizeCanvas(before, st.width, st.height);
   recolorSizeCanvas(after, st.width, st.height);
+  const regionLabel = q('#recRegionLabel');
+  if(regionLabel) regionLabel.textContent = st.region
+    ? `选区 ${st.region.w}×${st.region.h} @ ${st.region.x},${st.region.y}`
+    : '范围：全图';
+  const regionClear = q('#recRegionClear');
+  if(regionClear) regionClear.disabled = !st.region;
+  recolorDrawRegionOverlays(t);
 
   const hasTarget = st.mapping.some(m => m.target);
   const unset = st.mapping.filter(m => !m.target).length;
-  const pct = st.opaque ? (result.changed / st.opaque * 100) : 0;
+  const denom = st.region ? st.region.w * st.region.h : st.opaque;
+  const pct = denom ? (result.changed / denom * 100) : 0;
   q('#recStats').textContent = `${st.width}×${st.height} · ${st.colors.length} 种颜色 · 替换 ${result.changed} 像素 (${pct.toFixed(pct < 1 ? 1 : 0)}%)`;
   const warn = q('#recWarn');
   let warning = '';
   if(!hasTarget) warning = '还没有目标色：点一个预设，或点色卡颜色。';
-  else if(!result.changed) warning = '当前容差下没有匹配像素，可以试试提高容差。';
+  else if(!result.changed) warning = st.region ? '选区里没有匹配像素，可以试试提高容差或换目标色。' : '当前容差下没有匹配像素，可以试试提高容差。';
   else if(unset) warning = `还有 ${unset} 种颜色没有目标色，会保持原样。`;
   else if(st.truncated) warning = '颜色超过 30 种，仅前 30 种参与本次换色。';
   warn.textContent = warning;
@@ -1212,8 +1435,8 @@ function recolorRenderPreview(t){
   q('#recApplyBottom').disabled = !canApply;
   q('#recExport').disabled = !st.imageData;
   q('#recApplyHint').textContent = canApply
-    ? `将替换 ${result.changed} 个像素；点击后写入仓库，编辑器里的旧标签会自动关闭。`
-    : (hasTarget ? '没有像素匹配，先调高容差或换个目标色。' : '选好目标色后即可应用。');
+    ? `将在${st.region ? '选区' : '整张纹理'}内替换 ${result.changed} 个像素；点击后写入仓库并刷新画布。`
+    : (hasTarget ? '当前范围内没有像素匹配，先调高容差或换个目标色。' : '选好目标色后即可应用。');
 }
 
 /* ---------------- 写入 / 应用 / 撤销 ---------------- */
@@ -1270,10 +1493,24 @@ function recolorWriteAsset(asset, dataUrl){
     if(!card.armor) card.armor = { kind:'vanilla_armor', textures:{} };
     if(!card.armor.textures) card.armor.textures = {};
     card.armor.textures[asset.slot.slice(6)] = dataUrl;
+  }else if(asset.kind === 'create'){
+    const key = asset.slot.slice(7);
+    const slot = findCreateSlot(card, key);
+    if(!slot) return null;
+    slot.data = dataUrl;
+    const pluginId = card.create && card.create.pluginId;
+    S.tabs.filter(t => t.kind === 'plugin' && t._pluginFrame && (!pluginId || (t.payload && t.payload.pluginId === pluginId))).forEach(t => {
+      try{
+        t._pluginFrame.contentWindow.postMessage({
+          __pwPluginHost:1, type:'create-texture-updated',
+          data:{ cardId:card.id, slotKey:key, data:dataUrl, mcmeta:slot.mcmeta || null }
+        }, '*');
+      }catch(_){}
+    });
   }
   saveData();
   if($('#catList')) refreshList();
-  if(asset.kind !== 'full') recolorRefresh3DThumb(card, asset.kind, seq);
+  if(asset.kind !== 'full' && asset.kind !== 'create') recolorRefresh3DThumb(card, asset.kind, seq);
   return { card, hit };
 }
 
@@ -1338,7 +1575,8 @@ function recolorPaintTabs(cardId){
   return S.tabs.filter(t => {
     const p = t.payload;
     if(!p) return false;
-    if(p.blockPaint || p.compositePaint || p.armorPaint){
+    if(p.blockPaint || p.compositePaint || p.armorPaint || p.createPaint){
+      if(p.createPaint) return p.createPaint.cardId === cardId;
       const parentId = p.blockPaint ? p.blockPaint.blockTab : p.compositePaint ? p.compositePaint.compositeTab : p.armorPaint.entityTab;
       const parent = S.tabs.find(x => x.id === parentId);
       return parent && parent.payload && parent.payload.id === cardId;
@@ -1385,7 +1623,12 @@ function recolorApply(t){
   if(!hit){ toast('这张卡已经不在仓库里了'); return; }
   st.lastApply = { assetId:st.assetId, cardId:st.asset.cardId, before, after:dataUrl };
   recolorClearDirty(t);
-  recolorDirectTabs(st.asset.cardId).forEach(tab => closeTab(tab.id, true));
+  recolorDirectTabs(st.asset.cardId).forEach(tab => {
+    try{
+      if(typeof reloadEditorTab === 'function') reloadEditorTab(tab);
+      else closeTab(tab.id, true);
+    }catch(_){ closeTab(tab.id, true); }
+  });
   if(pvCardId === st.asset.cardId && $('#pvModal') && $('#pvModal').classList.contains('on')) closePreview();
   toast('已保存换色：' + st.asset.cardName + ' · ' + st.asset.label);
   recolorLoadAsset(t, st.assetId, { auto:false, keepLast:true });
@@ -1416,7 +1659,7 @@ function recolorExport(t){
 }
 
 /* ---------------- 入口 ---------------- */
-function openRecolorTool(cardId, slot){
+function openRecolorTool(cardId, slot, region){
   if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('recolor')){
     toast('「一键换色」已在设置里关闭');
     return;
@@ -1441,7 +1684,18 @@ function openRecolorTool(cardId, slot){
     (assetId
       ? ((t.payload && t.payload.assetId === assetId) || (t._recolor && t._recolor.assetId === assetId))
       : !(t.payload && t.payload.assetId)));
-  if(existing){ activateTab(existing.id); return; }
+  if(existing){
+    const st = existing._recolor;
+    if(region && st && st.imageData){
+      st.regionNorm = region;
+      st.region = recolorRegionFromNorm(st);
+      recolorRenderPreview(existing);
+    }
+    activateTab(existing.id);
+    return;
+  }
   const title = card ? '换色 · ' + card.name : '一键换色';
-  newTab('recolor', title, assetId ? { assetId } : null);
+  const payload = assetId ? { assetId } : null;
+  if(payload && region) payload.region = region;
+  newTab('recolor', title, payload);
 }

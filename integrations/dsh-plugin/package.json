@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-clastar-assets",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "description": "DSH plugin for Clastar Studio (Pixel Workshop): right-sidebar asset browser with pixelated thumbnails, one-click ref insertion, and AI asset tools.",

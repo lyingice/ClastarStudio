@@ -6,13 +6,14 @@
    ============================================================ */
 const PWModelView = (() => {
   const FACE_ORDER = ['north','south','east','west','up','down'];
+  /* 与 Minecraft / Blockbench 标准 UV 推导一致（北面从外侧看：右上→左上→左下→右下） */
   const BOX_FACES = {
-    north:[[0,1,0],[1,1,0],[1,0,0],[0,0,0]],
-    south:[[1,1,1],[0,1,1],[0,0,1],[1,0,1]],
-    west: [[0,1,1],[0,1,0],[0,0,0],[0,0,1]],
-    east: [[1,1,0],[1,1,1],[1,0,1],[1,0,0]],
-    up:   [[0,1,0],[0,1,1],[1,1,1],[1,1,0]],
-    down: [[0,0,0],[1,0,0],[1,0,1],[0,0,1]]
+    north:[[1,1,0],[0,1,0],[0,0,0],[1,0,0]],
+    south:[[0,1,1],[1,1,1],[1,0,1],[0,0,1]],
+    west: [[0,1,0],[0,1,1],[0,0,1],[0,0,0]],
+    east: [[1,1,1],[1,1,0],[1,0,0],[1,0,1]],
+    up:   [[0,1,0],[1,1,0],[1,1,1],[0,1,1]],
+    down: [[0,0,1],[1,0,1],[1,0,0],[0,0,0]]
   };
   const ROLE_COLOR = { static:'#8c9b82', dynamic:'#c08352', item:'#5f8fae', overlay:'#8f6aa6' };
   const texCache = new Map();
@@ -59,8 +60,9 @@ const PWModelView = (() => {
     return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
   }
   function faceBright(pts){
-    const a = [pts[1][0]-pts[0][0], pts[1][1]-pts[0][1], pts[1][2]-pts[0][2]];
-    const b = [pts[3][0]-pts[0][0], pts[3][1]-pts[0][1], pts[3][2]-pts[0][2]];
+    /* 标准顶点顺序给出内向法线，交换叉乘顺序取外向法线做明暗 */
+    const a = [pts[3][0]-pts[0][0], pts[3][1]-pts[0][1], pts[3][2]-pts[0][2]];
+    const b = [pts[1][0]-pts[0][0], pts[1][1]-pts[0][1], pts[1][2]-pts[0][2]];
     const n = cross(a, b);
     const len = Math.hypot(n[0], n[1], n[2]) || 1;
     const ny = n[1]/len, nx = n[0]/len;
@@ -117,7 +119,7 @@ const PWModelView = (() => {
     opts = opts || {};
     const parts = (set.parts || []).filter(p => p && p.raw);
     const angle = +opts.angle || 0;
-    const yaw = opts.yaw == null ? -35 : opts.yaw;
+    const yaw = opts.yaw == null ? -145 : opts.yaw;
     const pitch = opts.pitch == null ? 26 : opts.pitch;
     const zoom = opts.zoom || 1;
     const roleThis = opts.roles === false ? false : true;
@@ -282,7 +284,7 @@ const PWModelView = (() => {
         try{ resolve(c.toDataURL('image/png')); }catch(_){ resolve(null); }
         if(view) view.destroy();
       };
-      view = render(c, set, { width:size, height:size, dpr, yaw:-35, pitch:26, angle:0 });
+      view = render(c, set, { width:size, height:size, dpr, yaw:-145, pitch:26, angle:0 });
       setTimeout(finish, 900);
     });
   }

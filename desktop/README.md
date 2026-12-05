@@ -18,7 +18,13 @@
 - Blockbench 桥接 `allowedOrigin()` 只放行 `https://lyingice.github.io` 与 localhost；
 - `/api/llm` 代理需要 HTTP 语义。
 
-因此桌面端与网页端行为完全一致，无需为 EXE 写分支逻辑。
+两端共用创作界面。桌面版额外提供模组资源目录选择和写回；普通浏览器不获得这项原生权限。桌面服务只接受由应用窗口授权的资源根，写回时检查已有 PNG 及其 `.png.mcmeta` 是否与预检时一致。
+
+## 本地素材包
+
+从素材库或扩展导入 JAR / ZIP 后，转换包保存在桌面应用数据目录的 `local/imports/`，单包最多 128 MiB，总量最多 2 GiB。普通素材库支持保留多个包，可在确认后移除指定包。MC 方块素材库和机械动力方块扩展会恢复各自最近成功载入并保存的本地包。
+
+转换在本机完成，不上传素材，不保存或运行 Java 类，也不修改原 JAR 或工程。源码版仓库的 `local/` 准备工具仍然兼容。首页资源包 ZIP 和模型集沿用各自现有的存储方式。
 
 ## 本地构建
 
@@ -65,7 +71,8 @@ desktop/
   build.rs            tauri_build::build()
   prepare_dist.py     按共享清单复制静态产物到 dist/
   src/main.rs         入口：启动服务 + 创建窗口
-  src/server.rs       内嵌 HTTP：静态服务 + /api/llm 代理
+  src/server.rs       内嵌 HTTP：静态服务、LLM / DSH 桥接与工程目录 API
+  src/mod_workspace.rs 原生资源根授权、纹理扫描和写回预检
   dist/               构建时生成（gitignore）
   target/             Cargo 构建产物（gitignore）
 ```

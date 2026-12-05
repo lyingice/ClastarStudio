@@ -15,12 +15,6 @@ const PWExtensions = (() => {
       open:() => openColorStudio()
     },
     {
-      id:'recolor', name:'一键换色', kind:'tool', icon:'brush', version:'1.1.1',
-      desc:'自动配色、实时预览、换色保存',
-      official:true,
-      open:() => openRecolorTool()
-    },
-    {
       id:'variant-lab', name:'变种工坊', kind:'tool', icon:'shape', version:'1.0.0',
       desc:'灰度明度映射材质色阶，批量产出变种',
       official:true,
@@ -122,7 +116,7 @@ const PWExtensions = (() => {
   }
 
   function closeToolTab(id){
-    const map = { 'color-studio':'color', 'recolor':'recolor', 'variant-lab':'variant', 'asset-library':'assets', 'model-library':'models', 'ai-assistant':'agent' };
+    const map = { 'color-studio':'color', 'variant-lab':'variant', 'asset-library':'assets', 'model-library':'models', 'ai-assistant':'agent' };
     const kind = map[id];
     if(!kind) return;
     const t = activeTab();

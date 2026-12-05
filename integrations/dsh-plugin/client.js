@@ -49,6 +49,7 @@ window.__ModuleLoader__.load({
       armor: '盔甲',
       model: '模型',
       texture: '纹理',
+      create: '机械动力',
     }
 
     // Shared pending reference & active composer bridge between sidebar and input dock
@@ -139,12 +140,15 @@ window.__ModuleLoader__.load({
           out.push({
             key: a.id || a.ref,
             kind: a.kind || "texture",
+            source: a.source || "",
+            badge: a.badge || "",
             name: a.name || a.slug || a.ref,
             ref: a.ref,
             dims: a.dimensions || "",
             ws: a.workspace || "",
             paths: a.paths || [],
-            thumb: firstPngPath(a),
+            thumbnail: a.thumbnail || "",
+            thumb: a.thumbnail || firstPngPath(a),
           })
         }
         for (const m of (index.models || [])) {
@@ -166,7 +170,9 @@ window.__ModuleLoader__.load({
       const filtered = React.useMemo(() => {
         const q = query.trim().toLowerCase()
         return allRows.filter((item) => {
-          if (kind !== 'all' && item.kind !== kind) return false
+          if (kind === 'create') {
+            if (item.source !== 'create') return false
+          } else if (kind !== 'all' && item.kind !== kind) return false
           if (!q) return true
           return (item.name + ' ' + item.ref + ' ' + item.paths.join(' ')).toLowerCase().includes(q)
         })
@@ -238,13 +244,13 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'csa-thumb' },
                       item.thumb
                         ? h('img', { src: '/clastar-assets/file?path=' + encodeURIComponent(item.thumb), alt: item.name })
-                        : h('span', { className: 'csa-thumb-badge' }, item.kind === 'model' ? '3D' : item.kind.toUpperCase())
+                        : h('span', { className: 'csa-thumb-badge' }, item.kind === 'model' ? '3D' : (item.source === 'create' ? 'CREATE' : item.kind.toUpperCase()))
                     ),
                     h('div', { className: 'csa-meta' },
                       h('div', { className: 'csa-name', title: item.name }, item.name),
                       h('div', { className: 'csa-ref', title: item.ref }, item.ref),
                       h('div', { className: 'csa-info' },
-                        (KIND_LABELS[item.kind] || item.kind) + (item.dims ? ' · ' + item.dims : '') + (item.ws ? ' · ' + item.ws : '')
+                        (KIND_LABELS[item.kind] || item.kind) + (item.source === 'create' ? ' · Create' : '') + (item.dims ? ' · ' + item.dims : '') + (item.ws ? ' · ' + item.ws : '')
                       )
                     ),
                     h('div', { className: 'csa-acts' },

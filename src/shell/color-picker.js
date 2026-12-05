@@ -6,7 +6,7 @@
    - 挂在 body 上，fixed 定位，不会被侧栏的 overflow 裁切。
    ============================================================ */
 (function(){
-  const RECENT_KEY = 'pixelWorkshop_recentColors_v1';
+  const recentColors = window.PWRecentColors;
   let live = null;
 
   function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
@@ -45,18 +45,11 @@
     else { r = c; b = x; }
     return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
   }
-  function readRecent(){
-    try{
-      const arr = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
-      return Array.isArray(arr) ? arr.filter(h => hexToRgb(h)).slice(0, 12) : [];
-    }catch(_){ return []; }
-  }
-  function remember(hex){
-    if(!hexToRgb(hex)) return;
-    const key = hex.toLowerCase();
-    const list = [key, ...readRecent().filter(h => h.toLowerCase() !== key)].slice(0, 12);
-    try{ localStorage.setItem(RECENT_KEY, JSON.stringify(list)); }catch(_){}
-  }
+  function readRecent(){ return recentColors.colors(); }
+  function remember(hex){ recentColors.remember(hex); }
+  document.addEventListener('pw-recent-colors-change', () => {
+    if(live){ live.renderRecent(); live.place(); }
+  });
 
   function close(){
     if(!live) return;
@@ -171,9 +164,11 @@
       setHsv((e.clientY - r.top) / r.height * 360, hsv.s, hsv.v);
     }
     function bindDrag(el, fn){
-      let dragId = null;
+      let dragId = null, start;
       el.addEventListener('pointerdown', e => {
+        if(e.button !== 0 || !e.isPrimary || dragId !== null) return;
         e.preventDefault();
+        start = {rgb:rgb.slice(), hsv:{...hsv}};
         dragId = e.pointerId;
         try{ el.setPointerCapture(dragId); }catch(_){}
         fn(e);
@@ -182,12 +177,17 @@
       const end = e => {
         if(e.pointerId !== dragId) return;
         dragId = null;
-        remember(currentHex());
-        renderSwatches();
-        try{ el.releasePointerCapture(e.pointerId); }catch(_){}
+        if(e.type === 'pointerup'){
+          fn(e);
+          remember(currentHex());
+        }else{
+          ({rgb, hsv} = start);
+          render(); emit();
+        }
       };
       el.addEventListener('pointerup', end);
       el.addEventListener('pointercancel', end);
+      el.addEventListener('lostpointercapture', end);
     }
     bindDrag(sv, svPoint);
     bindDrag(hue, huePoint);
@@ -230,21 +230,24 @@
     function swatchHTML(hex, cls){
       return `<button type="button" class="${cls || 'pwc-chip'}" style="background:${hex}" title="${hex.toUpperCase()}" data-hex="${hex}"></button>`;
     }
-    function renderSwatches(){
+    function renderRecent(){
+      recentBox.parentElement.hidden = recentColors.config().mode === 'off';
       const recent = readRecent();
       recentBox.innerHTML = recent.length ? recent.map(h => swatchHTML(h)).join('') : '<span class="pwc-none">还没有</span>';
-      if(swatchBox){
-        const list = (opts.swatches || []).map(h => hexToRgb(h) ? String(h).toLowerCase() : null)
-          .filter((h, i, arr) => h && arr.indexOf(h) === i).slice(0, 24);
-        swatchBox.innerHTML = list.length ? list.map(h => swatchHTML(h, 'pwc-chip small')).join('') : '<span class="pwc-none">—</span>';
-      }
     }
-    renderSwatches();
+    if(swatchBox){
+      const list = (opts.swatches || []).map(h => {
+        const color = hexToRgb(h);
+        return color ? rgbToHex(color) : null;
+      }).filter((h, i, arr) => h && arr.indexOf(h) === i).slice(0, 24);
+      swatchBox.innerHTML = list.length ? list.map(h => swatchHTML(h, 'pwc-chip small')).join('') : '<span class="pwc-none">—</span>';
+    }
+    renderRecent();
     pop.addEventListener('click', e => {
       const chip = e.target.closest('[data-hex]');
       if(chip){
         const next = hexToRgb(chip.dataset.hex);
-        if(next){ setRgb(next, true); renderSwatches(); }
+        if(next) setRgb(next, true);
         return;
       }
       const btn = e.target.closest('[data-pwc]');
@@ -258,7 +261,7 @@
         if(!window.EyeDropper){ btn.disabled = true; return; }
         new window.EyeDropper().open().then(res => {
           const next = hexToRgb(res && res.sRGBHex);
-          if(next){ setRgb(next, true); renderSwatches(); }
+          if(next && live?.pop === pop) setRgb(next, true);
         }).catch(() => {});
       }
     });
@@ -292,7 +295,7 @@
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
 
-    live = { pop, anchor, opts, onDocDown, onKey, place };
+    live = { pop, anchor, opts, onDocDown, onKey, place, renderRecent };
     render();
     place();
     const eyeBtn = $('[data-pwc="eye"]');

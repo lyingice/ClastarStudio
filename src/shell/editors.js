@@ -143,7 +143,7 @@ function rethemeFrames(){
 function embeddedColorPickerBootstrap(){
   if(window.__pwEmbeddedColorPicker) return;
   window.__pwEmbeddedColorPicker = true;
-  const RECENT_KEY = 'pixelWorkshop_recentColors_v1';
+  const recentColors = window.parent.PWRecentColors;
   const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
   const hex2rgb = h => {
     const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim());
@@ -201,25 +201,17 @@ function embeddedColorPickerBootstrap(){
     padding:1px 2px;font-size:9px;color:#929292;box-sizing:border-box}
   .epc-rgb input{height:20px;padding:0 1px;border:0;background:transparent;text-align:right}
   .epc-recent{display:flex;align-items:flex-start;gap:5px;margin-top:6px;min-height:17px}
+  .epc-recent[hidden]{display:none}
   .epc-recent>span{font-size:9px;color:#858585;padding-top:3px}
   .epc-chips{flex:1;display:flex;flex-wrap:wrap;gap:3px;min-width:0}
-  .epc-chip{width:16px;height:16px;padding:0;border:1px solid #0b0b0b;box-shadow:inset 0 0 0 1px #ffffff20;cursor:pointer}
+  .epc-pop .epc-chip{width:16px;height:16px;padding:0;border:1px solid #0b0b0b;box-shadow:inset 0 0 0 1px #ffffff20;cursor:pointer;background:var(--epc-color)!important}
   .epc-chip:hover{outline:1px solid #fff;outline-offset:1px}`;
   document.head.appendChild(style);
 
-  function readRecent(){
-    try{
-      const arr = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
-      return Array.isArray(arr) ? arr.filter(h => hex2rgb(h)).slice(0,12) : [];
-    }catch(_){ return []; }
-  }
-  function remember(hex){
-    if(!hex2rgb(hex)) return;
-    const key = hex.toLowerCase();
-    const list = [key, ...readRecent().filter(h => h.toLowerCase() !== key)].slice(0,12);
-    try{ localStorage.setItem(RECENT_KEY, JSON.stringify(list)); }catch(_){}
-  }
   let live = null;
+  document.addEventListener('pw-recent-colors-change', () => {
+    if(live){ live.renderChips(); live.place(); }
+  });
   function close(){
     if(!live) return;
     const old = live; live = null;
@@ -274,19 +266,20 @@ function embeddedColorPickerBootstrap(){
       }
       return inp;
     }
-    function apply(hex, rememberNow){
-      if(!hex2rgb(hex)) return;
+    function apply(hex, commit){
       let target = currentInput();
-      try{ target.value = hex; }catch(_){}
-      target.dispatchEvent(new Event('input', {bubbles:true}));
-      const after = currentInput();
-      if(after !== target && after.isConnected){
-        try{ after.value = hex; }catch(_){}
-        target = after;
+      if(!target.isConnected || target.disabled) return;
+      if(target.value !== hex){
+        target.value = hex;
+        target.dispatchEvent(new Event('input', {bubbles:true}));
       }
+      if(!commit) return;
+      target = currentInput();
+      if(!target.isConnected || target.disabled) return;
+      target.value = hex;
+      const remember = !target.hasAttribute('data-pw-no-recent');
       target.dispatchEvent(new Event('change', {bubbles:true}));
-      if(rememberNow) remember(hex);
-      renderChips();
+      if(remember) recentColors.remember(hex);
     }
     function currentHex(){ return rgb2hex(rgb); }
     function render(){
@@ -302,25 +295,29 @@ function embeddedColorPickerBootstrap(){
       hueDot.style.top = (hsv.h/360*100) + '%';
     }
     function renderChips(){
-      const list = readRecent();
-      chips.innerHTML = list.length ? list.map(h => '<button type="button" class="epc-chip" style="background:' + h + '" title="' + h.toUpperCase() + '" data-h="' + h + '"></button>').join('') : '';
+      chips.parentElement.hidden = recentColors.config().mode === 'off';
+      const list = recentColors.colors();
+      chips.innerHTML = list.map(h => '<button type="button" class="epc-chip" style="--epc-color:' + h + '" title="' + h.toUpperCase() + '" data-h="' + h + '"></button>').join('');
     }
-    function setRgb(next, rememberNow){
+    function setRgb(next, commit){
       rgb = next.map(v => clamp(Math.round(v),0,255));
       const nh = rgb2hsv(rgb[0],rgb[1],rgb[2]);
       if(nh.s > .001 && nh.v > .001) hsv.h = nh.h;
       hsv.s = nh.s; hsv.v = nh.v;
-      render(); apply(currentHex(), rememberNow);
+      render(); apply(currentHex(), commit);
     }
-    function setHsv(h,s,v,rememberNow){
+    function setHsv(h,s,v){
       hsv.h=((h%360)+360)%360; hsv.s=clamp(s,0,1); hsv.v=clamp(v,0,1);
       rgb = hsv2rgb(hsv.h,hsv.s,hsv.v).map(v => clamp(Math.round(v),0,255));
-      render(); apply(currentHex(), rememberNow);
+      render(); apply(currentHex(), false);
     }
     function bindDrag(el, fn){
-      let id = null;
+      let id = null, start;
       el.addEventListener('pointerdown', e => {
-        e.preventDefault(); id = e.pointerId;
+        if(e.button !== 0 || !e.isPrimary || id !== null) return;
+        e.preventDefault();
+        start = {rgb:rgb.slice(), hsv:{...hsv}};
+        id = e.pointerId;
         try{ el.setPointerCapture(id); }catch(_){}
         fn(e);
       });
@@ -328,12 +325,17 @@ function embeddedColorPickerBootstrap(){
       const end = e => {
         if(e.pointerId !== id) return;
         id = null;
-        remember(currentHex());
-        renderChips();
-        try{ el.releasePointerCapture(e.pointerId); }catch(_){}
+        if(e.type === 'pointerup'){
+          fn(e);
+          apply(currentHex(), true);
+        }else{
+          ({rgb, hsv} = start);
+          render(); apply(currentHex(), false);
+        }
       };
       el.addEventListener('pointerup', end);
       el.addEventListener('pointercancel', end);
+      el.addEventListener('lostpointercapture', end);
     }
     bindDrag(sv, e => {
       const r = sv.getBoundingClientRect();
@@ -393,7 +395,7 @@ function embeddedColorPickerBootstrap(){
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
-    live = { pop, onDown, onKey, place };
+    live = { pop, onDown, onKey, place, renderChips };
     renderChips(); render();
     pop.style.visibility='hidden';
     place();
@@ -419,6 +421,16 @@ function embeddedColorPickerBootstrap(){
 function embeddedColorPickerScript(){
   return '<script>(' + embeddedColorPickerBootstrap.toString() + ')();<\/script>';
 }
+
+document.addEventListener('pw-recent-colors-change', () => {
+  for(const tab of S.tabs){
+    if(!tab._frame || tab._pluginFrame) continue;
+    const doc = tab._frame.contentDocument;
+    if(doc) doc.dispatchEvent(new Event('pw-recent-colors-change'));
+  }
+  const select = $('#setRecentColors');
+  if(select) select.value = PWRecentColors.config().mode;
+});
 
 function blockEditorHTML(html){
   const script = '<script>(' + blockMaterialBridge.toString() + ')();<\/script>';
@@ -671,6 +683,10 @@ function mountEditor(t, host){
     if(t.kind === 'color') return;   // 色彩拓展：独立工具，不接仓库保存
     try{
       const w = fr.contentWindow;
+      if(t.payload?.modWorkspace && typeof w.dirty === 'function'){
+        const originalDirty = w.dirty;
+        w.dirty = function(){ markDirty(t); return originalDirty.apply(this, arguments); };
+      }
       ['pushUndoDoc','pushUndoCell'].forEach(fn => {
         const orig = w[fn];
         if(typeof orig === 'function' && !orig._wrapDirty){
@@ -686,7 +702,11 @@ function mountEditor(t, host){
     if(typeof PWShortcuts !== 'undefined'){ PWShortcuts.sendToFrame(fr); PWShortcuts.decorateFrame(fr, t); PWShortcuts.bindFrame(fr, t); }
     if(texture) loadTextureEditor(fr, t);
     if(t.kind === 'block'){
-      try{ fr.contentWindow.BS.load(t.payload && t.payload.block); }catch(e){}
+      t._tempBlockReady = false;
+      try{
+        fr.contentWindow.BS.load(t.payload?.block);
+        t._tempBlockReady = true;
+      }catch(e){ if(t.payload?._temp) toast('临时方块载入失败'); }
     }
     if(t.kind === 'composite'){
       try{ fr.contentWindow.CS.load(t.payload && t.payload.composite); }catch(e){}
@@ -941,6 +961,7 @@ window.addEventListener('message', e => {
 window.addEventListener('message', e => {
   const d = e.data;
   if(!d || d.__pwAnim !== 1 || d.type !== 'load-image-action') return;
+  if(!S.tabs.some(t => isTextureEditor(t.kind) && t._frame?.contentWindow === e.source)) return;
   if(typeof handleEditorLoadImageAction === 'function'){
     handleEditorLoadImageAction(d);
   }
@@ -1002,21 +1023,6 @@ window.addEventListener('message', e => {
   } else if(d.type === 'paint'){
     const bt = S.tabs.find(x => x.kind === 'block' && x._frame && x._frame.contentWindow === e.source);
     if(bt) openBlockPaint(bt, d);
-  } else if(d.type === 'recolor'){
-    const bt = S.tabs.find(x => x.kind === 'block' && x._frame && x._frame.contentWindow === e.source);
-    if(!bt || !bt.payload || !bt.payload.id){ toast('找不到对应的方块标签，无法换色'); return; }
-    if(!findCardAnywhere(bt.payload.id)){ toast('找不到这张方块卡，可能已被删除'); return; }
-    const slotKey = typeof d.slot === 'string' ? d.slot : '';
-    if(!slotKey){ toast('没有找到要换色的材质'); return; }
-    /* 先落盘，保证换色工具读到的是刚导入/刚绘画的最新纹理 */
-    flushDirtyCardEditors(bt.payload.id, true);
-    const hit = findCardAnywhere(bt.payload.id);
-    const textures = hit && hit.card && hit.card.block && hit.card.block.textures;
-    if(!textures || !Object.prototype.hasOwnProperty.call(textures, slotKey)){
-      toast('材质「' + String(d.name || slotKey) + '」还没有纹理，无法换色');
-      return;
-    }
-    openRecolorTool(bt.payload.id, 'block:' + slotKey);
   } else if(d.type === 'thumb'){
     /* 预览窗口的默认视角大图：直接持久化到卡片，顺手把旧的小图升级掉 */
     if(pvFrame && pvCardId && e.source === pvFrame.contentWindow && d.data){
@@ -1177,6 +1183,17 @@ function openEditorLibrary(fr, t){
   if(typeof PWImport === 'undefined' || !PWImport.openLibraryPicker){ toast('仓库选择器未加载'); return; }
   PWImport.openLibraryPicker({
     title:'从仓库选择素材',
+    onTemporary: (asset, stillCurrent) => {
+      if(asset.kind === 'texture' && !asset.card.full && !asset.card.packId && !asset.card.ref?.localURL){
+        throw new Error('这项素材只剩缩略图，没有可编辑的原图');
+      }
+      const texture = PWImport.libraryAssetTexture(asset);
+      return openTemporaryTexture({
+        name:asset.name, url:asset.url, mcmeta:cardTextureMcmeta(texture),
+        texSize:texture.texSize, anim:!!texture.anim,
+        stillCurrent:() => stillCurrent() && activeTab() === t && t._frame === fr
+      });
+    },
     onPick: asset => {
       applyLibraryAsset(fr, t, asset).catch(err => {
         console.error(err);
@@ -1212,7 +1229,11 @@ function injectEditorActions(fr, t){
     const isCompositePaint = !!(t.payload && t.payload.compositePaint);
     const isCreatePaint = !!(t.payload && t.payload.createPaint);
     const isPaint = isBlockPaint || isArmorPaint || isCompositePaint || isCreatePaint;
+    const isModTexture = !!t.payload?.modWorkspace;
+    const temporary = !!t.payload?._temp;
+    const canApplyMod = isModTexture && PWModWorkspace.editorWritable(t);
     const paintLabel = isCreatePaint ? '机械动力' : isCompositePaint ? '复合纹理' : isArmorPaint ? '盔甲' : '方块';
+    const hasOriginal = isPaint && typeof paintOriginal === 'function' ? !!paintOriginal(t) : false;
     const applyPaint = tt => {
       if(isCreatePaint) applyPaintToCreate(tt);
       else if(isCompositePaint) applyPaintToComposite(tt);
@@ -1224,54 +1245,47 @@ function injectEditorActions(fr, t){
       b.textContent = label;
       if(cls) b.className = cls;
       b.dataset.shell = act;
-      b.title = act === 'save' ? (isPaint ? '把绘画结果应用回' + paintLabel + '材质' : '把编辑器里的内容写回这张卡')
+      b.title = act === 'save' ? (isModTexture ? '保存图层和动画草稿，不修改模组文件' : isPaint ? '把绘画结果应用回' + paintLabel + '材质' : temporary ? '另存到当前创作工作区，原素材不变' : '把编辑器里的内容写回这张卡')
+        : act === 'apply-mod' ? '比较草稿和磁盘文件，确认后才应用到模组'
         : act === 'color' ? '用当前画笔色打开色彩拓展'
-        : act === 'recolor' ? (isBlockPaint ? '先把当前绘画应用回方块，再打开一键换色'
-          : '打开一键换色，自动替换这张卡里的颜色')
         : act === 'library' ? '从仓库里选择一张已有纹理导入当前编辑器'
+        : act === 'restore' ? '把画布与材质恢复为导入时的原始纹理（会先确认）'
         : '丢弃修改，重新载入';
       b.addEventListener('click', () => {
         if(act === 'save'){ if(isPaint) applyPaint(t); else saveEditorTab(t); }
+        else if(act === 'apply-mod') PWModWorkspace.applyEditor(t);
         else if(act === 'color'){
           if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('color-studio')){ toast('「色彩拓展」已在设置里关闭'); return; }
           openColorStudio();
         }
-        else if(act === 'recolor'){
-          if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('recolor')){ toast('「一键换色」已在设置里关闭'); return; }
-          if(isBlockPaint){
-            const bp = t.payload.blockPaint;
-            const bt = S.tabs.find(x => x.id === bp.blockTab);
-            if(!bt || !bt.payload || !bt.payload.id){ toast('方块标签已经关闭，无法换色'); return; }
-            /* 先把当前绘画应用回方块，失败就保留绘画标签，避免静默丢画 */
-            if(!applyPaintToBlock(t, {close:false, silent:false})) return;
-            closeTab(t.id, true);
-            openRecolorTool(bt.payload.id, 'block:' + bp.slot);
-            return;
-          }
-          let slot = null;
-          if(t.kind === 'block'){
-            try{
-              const key = fr.contentWindow.BS && fr.contentWindow.BS.currentSlot && fr.contentWindow.BS.currentSlot();
-              if(key) slot = 'block:' + key;
-            }catch(_){}
-          }
-          openRecolorTool(t.payload.id, slot);
-        }
         else if(act === 'library') openEditorLibrary(fr, t);
+        else if(act === 'restore') restorePaintOriginal(t);
         else revertEditorTab(t);
       });
       return b;
     };
-    if((!isPaint || isBlockPaint) && t.kind !== 'color' && t.payload && t.payload.id && !t.payload._temp
-      && (typeof PWExtensions === 'undefined' || PWExtensions.isEnabled('recolor'))){
-      row.appendChild(mk('一键换色', '', 'recolor'));
-    }
     if(t.kind !== 'color' && (typeof PWExtensions === 'undefined' || PWExtensions.isEnabled('color-studio'))){
       row.appendChild(mk('色彩拓展', '', 'color'));
     }
     if(t.kind !== 'color') row.appendChild(mk('仓库素材', '', 'library'));
     row.appendChild(mk('还原', '', 'revert'));
-    row.appendChild(mk(isPaint ? '应用回' + paintLabel : (t.payload && t.payload._temp ? '保存为新卡片' : '保存回仓库'), 'pri', 'save'));
+    if(hasOriginal) row.appendChild(mk('恢复原图', '', 'restore'));
+    const saveLabel = isModTexture ? '保存草稿' : isPaint ? '应用回' + paintLabel : temporary ? '保存为新卡片' : '保存回仓库';
+    row.appendChild(mk(saveLabel, 'pri', 'save'));
+    if(canApplyMod) row.appendChild(mk('应用到模组', '', 'apply-mod'));
+    if(isModTexture || temporary){
+      const mb = d.getElementById('mbar');
+      if(mb){
+        mb.appendChild(mk(saveLabel, 'pri', 'save'));
+        if(canApplyMod) mb.appendChild(mk('应用到模组', '', 'apply-mod'));
+      }
+      d.addEventListener('keydown', e => {
+        if((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's'){
+          e.preventDefault(); e.stopImmediatePropagation();
+          saveEditorTab(t);
+        }
+      }, true);
+    }
     /* 手机端：底部栏直接放一个应用按钮 */
     if(isPaint){
       const mb = d.getElementById('mbar');
@@ -1313,6 +1327,7 @@ function findCardAnywhere(id){
 }
 
 function markDirty(t){
+  if(t.payload?.modWorkspace) t._modEditRevision = (t._modEditRevision || 0) + 1;
   t._dirty = true;
   const el = document.querySelector('.tab[data-tab="' + t.id + '"]');
   if(el) el.classList.add('dirty');
@@ -1333,7 +1348,7 @@ function isPaintTab(t){
     t.payload.compositePaint || t.payload.armorPaint));
 }
 function isModelEditorTab(t){
-  return !!(t && t.payload && t.payload.id &&
+  return !!(t?.payload?.id && !t.payload._temp &&
     (t.kind === 'block' || t.kind === 'composite' || t.kind === 'entity'));
 }
 function scheduleEditorAutoSave(t){
@@ -1522,12 +1537,35 @@ function bindBlockPreview(){
 }
 
 /* ---------------- 方块材质的绘画标签 ---------------- */
+async function openTemporaryBlockPaint(bt, d){
+  const existing = S.tabs.find(t => t.payload?.blockPaint?.blockTab === bt.id && t.payload.blockPaint.slot === d.slot);
+  if(existing){ activateTab(existing.id); return; }
+  const fr = bt._frame;
+  const name = d.name || d.slot;
+  const texture = blockMaterialCard({mcmeta:{[d.slot]:fr.contentWindow.BS.materialMeta(d.slot)}}, d.slot);
+  const card = await readTemporaryTexture({
+    name, url:d.data, mcmeta:cardTextureMcmeta(texture), anim:texture.anim,
+    stillCurrent:() => activeTab() === bt && bt._frame === fr && bt.payload?._temp
+  });
+  if(!card || activeTab() !== bt || bt._frame !== fr || !bt.payload?._temp) return;
+  card.name = '绘画 · ' + card.name;
+  card.blockPaint = {blockTab:bt.id, slot:d.slot, name, preserveLayout:true};
+  newTab(textureTabKind(card), card.name, card);
+}
 function openBlockPaint(bt, d){
   if(!bt || !d) return;
+  if(bt.payload?._temp){
+    openTemporaryBlockPaint(bt, d).catch(err => toast('打开材质失败：' + err.message));
+    return;
+  }
   const blockEditor = bt._frame.contentWindow.BS;
   const dimensions = blockEditor.materialSize(d.slot);
   const iw = dimensions?.w || +d.width || 16;
   const ih = dimensions?.h || +d.height || 16;
+  const hit = findCardAnywhere(bt.payload && bt.payload.id);
+  if(hit && d.data && typeof rememberBlockOriginal === 'function'){
+    rememberBlockOriginal(hit.card, d.slot, d.data, blockEditor.materialMeta(d.slot), {w:iw, h:ih});
+  }
   const block = {mcmeta:{[d.slot]:blockEditor.materialMeta(d.slot)}};
   const texture = blockMaterialCard(block, d.slot);
   const frameSize = cardTextureFrameSize(texture, iw, ih);
@@ -1565,7 +1603,7 @@ function applyPaintToBlock(t, opts){
   const silent = !!(opts && opts.silent);
   const fr = t._frame;
   const bp = t.payload && t.payload.blockPaint;
-  if(!fr || !bp) return false;
+  if(!fr || !bp || !t._textureReady) return false;
   const bt = S.tabs.find(x => x.id === bp.blockTab);
   if(!bt || !bt._frame){
     if(!silent) toast('方块标签已经关闭，贴图没有应用');
@@ -1573,12 +1611,21 @@ function applyPaintToBlock(t, opts){
   }
   try{
     const win = fr.contentWindow;
-    const {w, h, frames} = win.CT.getSize();
-    const cv = h * frames <= 16384 ? win.buildStripCanvas({columns:1}) : win.buildStripCanvas();
-    const animation = frames > 1 ? {...win.buildMcmeta().animation, width:w, height:h} : null;
-    const url = cv.toDataURL();
-    if(url === 'data:,') throw new Error('画布过大，无法生成 PNG');
-    bt._frame.contentWindow.BS.setMaterial(bp.slot, url, animation);
+    if(bp.preserveLayout){
+      const {next} = textureEditorOutput(win, t, t.payload);
+      bt._frame.contentWindow.BS.setMaterial(bp.slot, next.full, next.mcmeta?.animation);
+      Object.assign(t.payload, next, {mcmeta:next.mcmeta || null});
+      t._copyCanvasMeta = next.animDoc.mcmeta;
+      markDirty(bt);
+      scheduleEditorAutoSave(bt);
+    }else{
+      const {w, h, frames} = win.CT.getSize();
+      const cv = h * frames <= 16384 ? win.buildStripCanvas({columns:1}) : win.buildStripCanvas();
+      const animation = frames > 1 ? {...win.buildMcmeta().animation, width:w, height:h} : null;
+      const url = cv.toDataURL();
+      if(url === 'data:,') throw new Error('画布过大，无法生成 PNG');
+      bt._frame.contentWindow.BS.setMaterial(bp.slot, url, animation);
+    }
     clearDirty(t);
     try{ win.CT.markSaved(); }catch(_){}   /* 重置编辑器的 dirtyFlag，否则之后的改动不会再发脏消息 */
     if(close){
@@ -1682,6 +1729,10 @@ function openCreatePaint(pt, d){
   const h = Math.max(1, Math.min(2048, +d.height || 16));
   const mcmeta = parseTextureMcmeta(d.mcmeta);
   const size = textureFrameSize(w, h, mcmeta || {});
+  const hit = findCardAnywhere(d.cardId || (pt.payload && pt.payload.cardId));
+  if(hit && typeof rememberCreateOriginal === 'function'){
+    rememberCreateOriginal(hit.card, slotKey, d.data, mcmeta, {w, h});
+  }
   const animated = size.frames > 1;
   const kind = animated ? 'anim' : w !== 16 || h !== 16 ? 'ctex' : 'tex';
   const label = d.name || slotKey || '纹理';
@@ -1716,6 +1767,7 @@ function applyPaintToCreate(t, opts){
     const mcmeta = frames > 1 ? editor.snapshot().mcmeta : null;
     const url = cv.toDataURL('image/png');
     if(url === 'data:,') throw new Error('画布过大，无法生成 PNG');
+    updateCreateCardTexture(cp.cardId, cp.slotKey, url, mcmeta);
     pt._pluginFrame.contentWindow.postMessage({
       __pwPluginHost:1, type:'create-texture-updated',
       data:{cardId:cp.cardId, slotKey:cp.slotKey, data:url, mcmeta}
@@ -1741,9 +1793,10 @@ function saveEditorTab(t, opts){
   if(!fr || !fr.contentWindow){ if(!silent) toast('编辑器还没准备好'); return false; }
   if(isTextureEditor(t.kind)){
     if(!t._textureReady){ if(!silent) toast('编辑器还没准备好'); return false; }
+    if(t.payload?.modWorkspace) return saveModTextureEditor(fr, t);
     try{
-      saveTextureEditor(fr, t);
-      return true;
+      if(t.payload?._temp && silent) return false;
+      return saveTextureEditor(fr, t);
     }catch(e){ toast('保存失败：' + (e && e.message || '未知错误')); return false; }
   }
   if(t.kind === 'composite'){
@@ -1786,6 +1839,15 @@ function saveEditorTab(t, opts){
   }
   if(t.kind === 'block'){
     try{
+      if(t.payload?._temp){
+        if(silent) return false;
+        if(!t._tempBlockReady) throw new Error('方块编辑器还没准备好');
+        for(const paint of S.tabs.filter(tab => tab.payload?.blockPaint?.blockTab === t.id && tab._dirty)){
+          if(!flushPaintTab(paint)) throw new Error('请先将绘画标签的改动应用回临时方块');
+        }
+        const snap = fr.contentWindow.BS.snapshot();
+        return saveTemporaryCard(t, { block:structuredClone(snap.block), thumb:snap.thumb, badge:'方块', meta:snap.meta + ' · 刚刚' });
+      }
       const snap = fr.contentWindow.BS.snapshot();
       const hit = findCardAnywhere(t.payload && t.payload.id);
       if(!hit){ if(!silent) toast('这张卡已经不在仓库里了'); return false; }
@@ -1805,67 +1867,131 @@ function saveEditorTab(t, opts){
   return false;
 }
 
-function adoptTempTextureCard(card){
+function saveTemporaryCard(t, edited){
   const ws = currentWS();
-  if(!ws) throw new Error('先新建一个工作区，再保存这张临时图像');
-  let cat = null, list = null;
-  const cf = currentFolder();
-  if(cf){ cat = cf.cat; list = cf.folder.cards; }
-  else{
-    cat = findCat(S.folder && S.folder.catId) || ws.cats[0];
-    if(!cat){
-      cat = { id: uidWs(), name: '默认', open: true, cards: [] };
-      ws.cats.push(cat);
-    }
-    list = cat.cards;
-  }
-  delete card._temp;
+  if(!ws || ws.assetLibrary) throw new Error('请先选择或新建创作工作区，再保存临时副本');
+  const folder = currentFolder();
+  const existing = folder?.cat || ws.cats[0];
+  const cat = existing || {id:uidWs(), name:'默认', open:true, cards:[]};
+  const list = folder?.folder.cards || cat.cards;
+  if(!existing) ws.cats.push(cat);
+  const card = normCard({...edited, id:t.payload.id, name:t.payload.name});
   list.unshift(card);
-  if(S.wsId !== ws.id) S.wsId = ws.id;
-  return {ws, cat, card, list};
+  if(!saveData()){
+    list.shift();
+    if(!existing) ws.cats.pop();
+    throw new Error('本地存储不可用，临时副本仍在当前标签页');
+  }
+  t.payload = card;
+  t.title = card.name;
+  clearDirty(t);
+  touchRecent(card);
+  renderWorkspaces();
+  renderTabs();
+  if($('#catList')) refreshList();
+  const doc = t._frame.contentDocument;
+  if(doc){
+    t._frame.title = card.name;
+    doc.querySelectorAll('[data-shell="save"]').forEach(button => {
+      button.textContent = '保存回仓库';
+      button.title = '把编辑器里的内容写回这张卡';
+    });
+  }
+  renderStatus();
+  toast('已保存为新卡片：' + card.name);
+  return true;
 }
 
-function saveTextureEditor(fr, t){
-  const tempCard = (t.payload && t.payload._temp) ? t.payload : null;
-  let hit = findCardAnywhere(t.payload && t.payload.id);
-  if(!hit && !tempCard){ toast('这张卡已经不在仓库里了'); return; }
-  const sourceCard = hit ? hit.card : tempCard;
-  const win = fr.contentWindow;
+function textureEditorOutput(win, t, sourceCard, project = false){
   const size = win.CT.getSize();
   const {w, h, frames} = size;
-  const animated = frames > 1;
+  const sourceMeta = cardTextureMcmeta(sourceCard);
+  const preserveLayout = project || sourceCard._temp || !!t._copyCanvasMeta;
+  const animated = frames > 1 || (preserveLayout && !!sourceMeta?.animation);
   const custom = !animated && (t.kind === 'ctex' || !!sourceCard.ctex);
-  const cv = h * frames <= 16384 ? win.buildStripCanvas({columns:1}) : win.buildStripCanvas();
+  const animDoc = win.CT.snapshot();
+  if(preserveLayout && !animDoc.columns) throw new Error('动画尺寸过大，无法安全生成 Minecraft 纹理。');
+  const cv = preserveLayout ? win.buildStripCanvas({columns:animDoc.columns})
+    : h * frames <= 16384 ? win.buildStripCanvas({columns:1}) : win.buildStripCanvas();
   const full = cv.toDataURL('image/png');
   if(full === 'data:,') throw new Error('画布过大，无法生成 PNG');
-  const mcmeta = {...cardTextureMcmeta(sourceCard)};
+  const mcmeta = {...sourceMeta};
   const exported = win.buildMcmeta();
+  const initial = project ? t._modCanvasMeta : t._copyCanvasMeta;
   const texture = {...mcmeta.texture};
-  delete texture.blur;
-  delete texture.clamp;
-  Object.assign(texture, exported.texture);
-  if(Object.keys(texture).length) mcmeta.texture = texture;
+  for(const key of ['blur', 'clamp']){
+    if(initial && exported.texture?.[key] === initial.texture?.[key]) continue;
+    if(exported.texture?.[key]) texture[key] = true;
+    else delete texture[key];
+  }
+  if(Object.keys(texture).length || (preserveLayout && sourceMeta?.texture)) mcmeta.texture = texture;
   else delete mcmeta.texture;
-  mcmeta.animation = exported.animation;
   if(animated){
-    mcmeta.animation.width = w;
-    mcmeta.animation.height = h;
+    const animation = preserveLayout ? {...sourceMeta?.animation} : {...exported.animation};
+    if(preserveLayout){
+      for(const key of ['frametime', 'interpolate', 'frames']){
+        const value = exported.animation[key];
+        const frameCountChanged = key === 'frames' && sourceCard.texSize?.frames !== frames;
+        if(sourceMeta?.animation && initial && !frameCountChanged && JSON.stringify(value) === JSON.stringify(initial.animation?.[key])) continue;
+        if(value !== undefined) animation[key] = value;
+        else delete animation[key];
+      }
+    }
+    const layout = textureFrameSize(cv.width, cv.height, {animation});
+    if(!preserveLayout || layout.w !== w || layout.h !== h || layout.frames !== frames){
+      animation.width = w;
+      animation.height = h;
+    }
+    mcmeta.animation = animation;
   }else delete mcmeta.animation;
   const thumb = makeThumbInfo(cv, w, h);
   const next = {
-    full, thumb:thumb.url, thumbW:thumb.w, thumbH:thumb.h, animDoc:win.CT.snapshot(),
+    full, thumb:thumb.url, thumbW:thumb.w, thumbH:thumb.h, animDoc,
     texSize:size, anim:animated, badge:animated ? '动画' : '纹理',
     meta:w + '×' + h + (animated ? ' · ' + frames + ' 帧' : custom ? ' · 自定义' : ' · 刚刚')
   };
   if(custom) next.ctex = {...sourceCard.ctex, w, h};
   if(Object.keys(mcmeta).length) next.mcmeta = mcmeta;
-  let adopted = null;
-  if(tempCard){
-    adopted = adoptTempTextureCard(tempCard);
-    if(!adopted) return;
-    hit = adopted;
+  return {cv, next};
+}
+
+async function saveModTextureEditor(fr, t){
+  if(t._modSaving) return false;
+  t._modSaving = true;
+  try{
+    const win = fr.contentWindow;
+    const {next} = textureEditorOutput(win, t, t.payload, true);
+    const revision = t._modEditRevision;
+    const rendered = next.full;
+    // 只有动画参数或图层结构变化时，保留磁盘/上一份草稿的原始 PNG 字节。
+    if(rendered === t._modRendered && t.payload.full) next.full = t.payload.full;
+    win.CT.markSaved();
+    await PWModWorkspace.saveEditor(t, next);
+    t._modRendered = rendered;
+    t._modCanvasMeta = next.animDoc.mcmeta;
+    if(fr === t._frame && revision === t._modEditRevision) clearDirty(t);
+    toast('已保存草稿，模组文件未修改。');
+    return true;
+  }catch(error){
+    markDirty(t);
+    toast('保存草稿失败：' + (error.message || error));
+    return false;
+  }finally{ t._modSaving = false; }
+}
+
+function saveTextureEditor(fr, t){
+  const win = fr.contentWindow;
+  if(t.payload?._temp){
+    const {next} = textureEditorOutput(win, t, t.payload);
+    if(!saveTemporaryCard(t, next)) return false;
+    t._copyCanvasMeta = next.animDoc.mcmeta;
+    win.CT.markSaved();
+    return true;
   }
+  const hit = findCardAnywhere(t.payload?.id);
+  if(!hit){ toast('这张卡已经不在仓库里了'); return false; }
   const c = hit.card;
+  const {cv, next} = textureEditorOutput(win, t, c);
   const previous = {...c};
   delete c.ctex; delete c.mcmeta; delete c.colors; delete c.style;
   Object.assign(c, next);
@@ -1873,38 +1999,139 @@ function saveTextureEditor(fr, t){
   if(!saveData()){
     Object.keys(c).forEach(key => { if(!Object.hasOwn(previous, key)) delete c[key]; });
     Object.assign(c, previous);
-    if(adopted){
-      const i = adopted.list.indexOf(c);
-      if(i >= 0) adopted.list.splice(i, 1);
-      c._temp = true;
-      t.payload = c;
-    }
     throw new Error('本地存储空间不足');
   }
   t.payload = c;
+  if(t._copyCanvasMeta) t._copyCanvasMeta = next.animDoc.mcmeta;
   win.CT.markSaved();
   clearDirty(t);
-  if(adopted){
-    t.title = c.name;
-    renderWorkspaces();
-    if(typeof renderTabs === 'function') renderTabs();
-    try{
-      const saveBtn = t._frame && t._frame.contentDocument && t._frame.contentDocument.querySelector('[data-shell="save"]');
-      if(saveBtn){ saveBtn.textContent = '保存回仓库'; saveBtn.title = '把编辑器里的内容写回这张卡'; }
-    }catch(_){}
-    touchRecent(c);
-  }
   if($('#catList')) refreshList();
-  toast(adopted ? '已保存为新卡片：' + c.name : '已保存回仓库');
+  toast('已保存回仓库');
+  return true;
 }
 
-function revertEditorTab(t){
+function reloadEditorTab(t, active){
   const eds = $('#editors');
+  const wasActive = active == null ? S.active === t.id : !!active;
   if(t._pane){ t._pane.remove(); }
   t._pane = null; t._frame = null; t._textureReady = false;
   const hit = findCardAnywhere(t.payload && t.payload.id);
   if(hit) t.payload = hit.card;
   mountEditor(t, eds);
+  if(t._pane) t._pane.classList.toggle('on', wasActive);
+}
+function revertEditorTab(t){
+  if(t._modSaving){ toast('草稿正在保存，请稍候。'); return; }
+  if(t.payload?.modWorkspace && t._dirty){
+    confirmDialog('放弃未保存的修改？', '恢复到最近一次保存的草稿；如果没有草稿，则回到打开画布时的纹理。不会修改模组文件。',
+      '放弃未保存的修改', () => reloadEditorTab(t, true));
+    return;
+  }
+  reloadEditorTab(t, true);
+}
+
+/* ---------------- 恢复导入时的原图 ----------------
+   方块素材库 / 机械动力导入的卡在第一次进入画布时记下当时材质，
+   之后无论应用/保存多少次，都可以从这里恢复。 */
+function paintOriginal(t){
+  if(!t || !t.payload) return null;
+  const bp = t.payload.blockPaint;
+  if(bp){
+    const bt = S.tabs.find(x => x.id === bp.blockTab);
+    if(!bt || !bt.payload) return null;
+    const hit = findCardAnywhere(bt.payload.id);
+    const rec = hit && hit.card && typeof blockOriginalOf === 'function'
+      ? blockOriginalOf(hit.card, bp.slot) : null;
+    if(!rec || typeof rec.data !== 'string') return null;
+    return { kind:'block', rec, card:hit.card, bt, slot:bp.slot, name:bp.name };
+  }
+  const cp = t.payload.createPaint;
+  if(cp){
+    const hit = findCardAnywhere(cp.cardId);
+    const rec = hit && hit.card && typeof createOriginalOf === 'function'
+      ? createOriginalOf(hit.card, cp.slotKey) : null;
+    if(!rec || typeof rec.data !== 'string') return null;
+    return { kind:'create', rec, card:hit.card, slotKey:cp.slotKey, name:cp.name };
+  }
+  return null;
+}
+function resetPaintCanvas(t, orig){
+  const fr = t && t._frame;
+  if(!fr || !fr.contentWindow) return;
+  const rec = orig.rec;
+  const mcmeta = orig.kind === 'block'
+    ? (rec.meta ? {animation:rec.meta} : null)
+    : parseTextureMcmeta(rec.mcmeta);
+  const fullW = rec.w || 16;
+  const fullH = rec.h || 16;
+  const size = textureFrameSize(fullW, fullH, mcmeta || {});
+  const temp = {
+    id:t.payload.id, name:t.payload.name,
+    full:rec.data, mcmeta, texSize:size,
+    anim:size.frames > 1,
+    ctex:(size.frames === 1 && (size.w !== 16 || size.h !== 16)) ? {w:size.w, h:size.h} : null,
+    blockPaint:t.payload.blockPaint, createPaint:t.payload.createPaint
+  };
+  t.payload.full = rec.data;
+  t.payload.mcmeta = mcmeta;
+  t.payload.texSize = size;
+  t.payload.anim = size.frames > 1;
+  if(temp.ctex) t.payload.ctex = temp.ctex; else delete t.payload.ctex;
+  t._textureReady = false;
+  /* 这里不能用 loadTextureEditor(fr, temp)：它读的是 tab.payload。直接按同样的参数调用 CT.load。 */
+  try{
+    const mode = size.frames > 1 ? 'anim' : ((size.w !== 16 || size.h !== 16 || t.kind === 'ctex') ? 'ctex' : 'tex');
+    fr.contentWindow.CT.load({
+      mode, w:size.w, h:size.h, frames:size.frames,
+      full:rec.data, mcmeta,
+      layerName:t.payload.name || '底图',
+      onLoad:() => {
+        if(t._frame !== fr) return;
+        t._textureReady = true;
+        clearDirty(t);
+        pwPanelPost(t);
+      }
+    });
+  }catch(e){ toast('恢复画布失败：' + (e && e.message || '未知错误')); }
+}
+function restorePaintOriginal(t){
+  const orig = paintOriginal(t);
+  if(!orig){ toast('这张画布没有记录导入时的原图'); return; }
+  const target = orig.kind === 'block' ? '方块材质' : '机械动力材质';
+  confirmDialog('恢复原图', '把画布和' + target + '恢复为导入时的原始纹理？当前画布内容会被覆盖。', '恢复', () => {
+    try{
+      if(orig.kind === 'block'){
+        if(!orig.bt || !orig.bt._frame){ toast('方块标签已关闭，无法恢复'); return; }
+        orig.bt._frame.contentWindow.BS.setMaterial(orig.slot, orig.rec.data, orig.rec.meta || null);
+        if(orig.card && orig.card.block){
+          orig.card.block.textures = orig.card.block.textures || {};
+          orig.card.block.textures[orig.slot] = orig.rec.data;
+          if(orig.rec.meta){
+            orig.card.block.mcmeta = orig.card.block.mcmeta || {};
+            orig.card.block.mcmeta[orig.slot] = orig.rec.meta;
+          }else if(orig.card.block.mcmeta){
+            delete orig.card.block.mcmeta[orig.slot];
+          }
+        }
+        saveData();
+        try{ saveEditorTab(orig.bt, {silent:true}); }catch(_){}
+        if($('#catList')) refreshList();
+      }else{
+        updateCreateCardTexture(orig.card.id, orig.slotKey, orig.rec.data, orig.rec.mcmeta || null);
+        const cp = t.payload.createPaint;
+        const pt = cp ? S.tabs.find(x => x.id === cp.pluginTab) : null;
+        if(pt && pt._pluginFrame){
+          pt._pluginFrame.contentWindow.postMessage({
+            __pwPluginHost:1, type:'create-texture-updated',
+            data:{cardId:orig.card.id, slotKey:orig.slotKey, data:orig.rec.data, mcmeta:orig.rec.mcmeta || null}
+          }, '*');
+        }
+      }
+      resetPaintCanvas(t, orig);
+      clearDirty(t);
+      toast('已恢复导入时的原图');
+    }catch(e){ toast('恢复失败：' + (e && e.message || '未知错误')); }
+  });
 }
 
 function loadTextureEditor(fr, t){
@@ -1928,6 +2155,21 @@ function loadTextureEditor(fr, t){
       layerName: card.name || '底图',
       onLoad: () => {
         if(t._frame !== fr) return;
+        if(card.modWorkspace || card._temp || card.blockPaint?.preserveLayout || t._copyCanvasMeta){
+          const win = fr.contentWindow;
+          const size = win.CT.getSize(), expected = card.texSize;
+          if(size.w !== expected.w || size.h !== expected.h || size.frames !== expected.frames){
+            toast('画布未能按原尺寸加载，已禁用保存。');
+            return;
+          }
+          if(card.modWorkspace){
+            const columns = win.sheetColumns();
+            t._modRendered = columns ? win.buildStripCanvas({columns}).toDataURL('image/png') : null;
+            t._modCanvasMeta = win.buildMcmeta();
+          }else{
+            t._copyCanvasMeta = win.buildMcmeta();
+          }
+        }
         t._textureReady = true;
         clearDirty(t);
         pwPanelPost(t);
@@ -1965,24 +2207,16 @@ function askName(title, value, onOk){
 
 function showLocalPackHelp(kind){
   const create = kind === 'create';
-  $('#dlgTitle').innerHTML = iconSVG('box', 14) + (create ? ' 本地 Create 内容包' : ' 本地原版素材');
+  $('#dlgTitle').innerHTML = iconSVG('box', 14) + (create ? ' 本地 Create 内容包' : ' 本地素材内容包');
   $('#dlgBody').innerHTML =
     '<div class="hintline" style="font-size:11.5px;line-height:1.9;text-align:left;margin:0">' +
     (create
-      ? '<b>推荐方式：安装即用</b><br>' +
-        '把 Create 模组 jar 或资源包 ZIP 放进 <code>local/inbox/</code>，双击项目根目录的 <code>准备本地素材.bat</code>。<br>' +
-        '脚本会生成 <code>local/create-pack.zip</code>，机械动力扩展下次打开时自动读取，不需要再手动选 jar。<br><br>' +
-        '<b>手动方式</b><br>' +
-        '仍然可以在扩展里选择 Create jar / ZIP。GitHub 版只包含插件代码，不附带 Create 资产。<br><br>' +
-        '<b>注意</b><br>' +
-        'local 文件夹只在本机使用，不会上传到 GitHub、Pages 或发行包。'
-      : '<b>推荐方式：安装即用</b><br>' +
-        '把原版 Minecraft 客户端 jar 或资源包 ZIP 放进 <code>local/inbox/</code>，双击项目根目录的 <code>准备本地素材.bat</code>。<br>' +
-        '脚本会生成 <code>local/vanilla/catalog.json</code> 和纹理目录，素材库打开时自动显示原版方块 / 物品 / 实体 / 界面等纹理。<br><br>' +
-        '<b>手动方式</b><br>' +
-        '也可以继续用「导入 PNG / 导入 ZIP / JAR」把需要的纹理单独导入素材库。<br><br>' +
-        '<b>注意</b><br>' +
-        'local 文件夹只在本机使用，不会上传到 GitHub、Pages 或发行包。') +
+      ? '<b>在扩展中导入</b><br>选择 Create JAR 或资源包 ZIP，成功保存后，下次打开自动恢复最近保存的包。<br><br>'
+      : '<b>在素材库中导入</b><br>点击「导入 ZIP / JAR」。纹理和动画元数据会保存为本地内容包，下次打开无需原文件。<br>' +
+        '可以从「已保存的内容包」筛选或移除；移除只影响素材库，不会删除原文件或已复制到工作区的卡片。<br><br>') +
+    '<b>保存位置</b><br>桌面版写在应用数据目录的 <code>local/imports</code>；网页版保存在当前浏览器。不会修改原文件或上传素材。<br><br>' +
+    '<b>兼容旧内容包</b><br>用 <code>准备本地素材.bat</code> 生成的 ' +
+    (create ? '<code>local/create-pack.zip</code> 仍能读取。' : '<code>local/vanilla/catalog.json</code> 和原版纹理仍会显示。') +
     '</div>';
   dlgOkFn = () => closeDialog();
   $('#dlgOk').textContent = '知道了';
@@ -2126,6 +2360,11 @@ function doCreate(){
   const cat = findCat(dlgCat) || cats()[0];
   if(!cat){ closeDialog(); toast('先新建一个大类别'); return; }
   const cur = currentFolder();
+  if(dlgPick === 'folder' && cur){
+    closeDialog();
+    toast('文件夹不能嵌套；请先返回大类别再新建');
+    return;
+  }
   const target = (cur && cur.cat.id === cat.id) ? cur.folder : cat;
 
   let card;
@@ -2209,6 +2448,10 @@ function openSettings(){
     (typeof PWAgent !== 'undefined' ? PWAgent.settingsRowHTML() : '') +
     (typeof PWExtensions !== 'undefined' ? PWExtensions.settingsHTML() : '') +
     themeSectionHTML() + installRowHTML() +
+    '<label class="opt set-recent" for="setRecentColors"><span class="oi">' + iconSVG('palette',16) + '</span>' +
+      '<span class="ot"><b>最近颜色</b></span>' +
+      '<select id="setRecentColors"><option value="persistent">跨重启保留</option>' +
+      '<option value="session">仅本次运行保留</option><option value="off">不记录</option></select></label>' +
     '<div class="opt" data-set="export"><div class="oi">' + iconSVG('box',16) + '</div>' +
       '<div class="ot"><b>导出数据</b><span>把所有工作区 / 回收站存成 JSON 备份</span></div></div>' +
     '<div class="opt" data-set="import"><div class="oi">' + iconSVG('folder',16) + '</div>' +
@@ -2222,6 +2465,9 @@ function openSettings(){
   renderThemePicker();
   if(typeof PWExtensions !== 'undefined') PWExtensions.bindSettings($('#dlgBody'));
   const body = $('#dlgBody');
+  const recentMode = body.querySelector('#setRecentColors');
+  recentMode.value = PWRecentColors.config().mode;
+  recentMode.onchange = () => PWRecentColors.setMode(recentMode.value);
   const tutRow = body.querySelector('[data-set="tutorial"]');
   if(tutRow && typeof PWTutorial !== 'undefined') tutRow.onclick = () => { closeDialog(); PWTutorial.openManual(); };
   const scRow = body.querySelector('[data-set="shortcuts"]');
@@ -2269,7 +2515,7 @@ function openAbout(){
     '<div class="hintline" style="font-size:12.5px;line-height:1.9;margin:0">' +
     '<b>像素工坊</b> v' + APP_VERSION + '<br>' +
     '纹理 / 动画贴图的收纳与绘制。数据保存在本机浏览器（localStorage），不上传。<br><br>' +
-    '常用操作：双击卡片打开编辑器 · 右键重命名 / 删除 / 一键换色 · 拖入 PNG 直接导入 · 编辑器顶栏「保存回仓库」<br><br>' +
+    '常用操作：双击卡片打开编辑器 · 右键重命名 / 删除 · 拖入 PNG 直接导入 · 编辑器顶栏「保存回仓库」<br><br>' +
     '1.0.0：官方扩展「GIF 导出」「MC 方块素材库」· 方块编辑器支持动态纹理逐帧播放 · 原版方块 3D 化导入工作区 · 教程与首次启动引导<br>' +
     '0.18.0：传统纹理 / 自定义纹理 / 动画纹理统一可停靠编辑器布局 · 面板拖拽合并标签组 / 折叠 / 小窗口弹出缩放 · 画布绘画网格配置 · 顶栏 ⋯ 按钮显隐自定义 · 统一中性灰界面 · 桌面端（Tauri）<br>' +
     '0.17.0：AI 助手（接入你的大模型 API key）· 工具化换色 / 材质色阶变种 / 像素绘制 / 资源包导出 · 本地 LLM 代理与同意门控<br>' +
@@ -2352,6 +2598,10 @@ function importData(file){
 function renderStatus(){
   const t = activeTab();
   const ws = currentWS();
+  if(typeof PWModWorkspace !== 'undefined' && PWModWorkspace.view(t)){
+    PWModWorkspace.syncStatus(t);
+    return;
+  }
   if(!t){
     $('#sbPath').textContent = ws ? esc(ws.name) : '没有打开的工作区';
     $('#sbSel').textContent = '';

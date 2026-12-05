@@ -37,6 +37,11 @@
 .md-bridge p{margin:0 0 6px;font-size:9px;line-height:1.6;color:#8f8f8f}
 .md-bridge-actions{display:flex;gap:4px}
 .md-bridge-actions .btn{flex:1 1 0;justify-content:center;min-height:25px;font-size:9.5px;padding:0 4px}
+.md-bridge-copy{margin-top:7px;padding-top:6px;border-top:1px solid #ffffff14;display:flex;flex-direction:column;gap:3px}
+.md-bridge-copy b{font-size:9.5px;color:#f0d49a}
+.md-bridge-copy>span{font-size:8.5px;color:#bdbdbd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.md-bridge-copy-actions{display:flex;gap:3px;flex-wrap:wrap;margin-top:2px}
+.md-bridge-copy-actions .btn{flex:1 1 0;justify-content:center;min-height:23px;font-size:8.5px;padding:0 3px}
 .md-main{min-width:0;display:flex;flex-direction:column;gap:8px;min-height:400px}
 .md-toolbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .md-search{flex:1;min-width:160px;max-width:none}
@@ -124,6 +129,14 @@
 .md-tex:hover{border-color:var(--accent);background:#242c20}
 .md-part-textures img{width:23px;height:23px;object-fit:contain;image-rendering:pixelated;display:block}
 .md-tex-hint{font-size:8px;color:#777;margin:-2px 0 6px}
+.md-tex-temp-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:-1px 0 3px;min-width:0}
+.md-tex-temp-row select{
+  flex:1 1 80px;min-width:0;height:21px;background:#1e1e1e;border:1px solid #111;
+  color:#ddd;font:9px inherit;outline:none;padding:0 3px;
+}
+.md-tex-temp-row select:focus{border-color:var(--accent)}
+.md-tex-temp-row .btn{flex:1 1 auto;justify-content:center;min-height:22px;font-size:8.5px;padding:0 5px}
+.md-tex-temp-hint{font-size:8px;color:#777;margin:0 0 6px}
 .md-more{font-size:8px;color:#999;font-style:normal;background:#1b1b1b;border:1px solid #111;padding:2px 3px}
 .md-no-tex{font-size:8.5px;color:#777}
 .md-part-actions{display:flex;gap:3px;flex-wrap:wrap}

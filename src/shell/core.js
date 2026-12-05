@@ -43,7 +43,7 @@ function paintIcons(root){
 /* ============================================================
    数据
    ============================================================ */
-const APP_VERSION = '1.1.3';
+const APP_VERSION = '1.1.4';
 const THEMES = [
   {id:'grass',    name:'草原绿',  c:['#4c9a2a','#6fc244','#2f6b1a']},
   {id:'diamond',  name:'钻石蓝',  c:['#2fa8c9','#5fd2ee','#186f88']},
@@ -116,7 +116,7 @@ function applyTheme(id){
 /* ============================================================
    标签页
    ============================================================ */
-const TAB_ICON = { home:'home', tex:'tex', anim:'anim', ctex:'tex', block:'box', composite:'box', entity:'entity', color:'palette', recolor:'brush', variant:'shape', shortcuts:'keyboard', assets:'grid', models:'box', plugin:'box', plugins:'grid', recent:'grid', trash:'trash', agent:'ai', tutorial:'book' };
+const TAB_ICON = { home:'home', 'mod-workspace':'folder', tex:'tex', anim:'anim', ctex:'tex', block:'box', composite:'box', entity:'entity', color:'palette', recolor:'brush', variant:'shape', shortcuts:'keyboard', assets:'grid', models:'box', plugin:'box', plugins:'grid', recent:'grid', trash:'trash', agent:'ai', tutorial:'book' };
 function newTab(kind, title, payload){
   const id = ++S.seq;
   const t = { id, kind, title: title || (kind === 'home' ? '首页' : '未命名'), payload: payload || null };
@@ -138,7 +138,10 @@ function syncNav(){
 }
 function closeTab(id, force){
   const target = S.tabs.find(t => t.id === id);
-  if(target && target._dirty && !force){
+  if(target?._modSaving){ toast('草稿正在保存，请稍候。'); return; }
+  const linked = target?.kind === 'block' && target.payload?._temp
+    ? S.tabs.filter(t => t.payload?.blockPaint?.blockTab === id) : [];
+  if(target && !force && (target._dirty || linked.some(t => t._dirty))){
     /* 自动保存：3D 编辑器直接写回卡片，方块/机械动力绘画标签先应用回父编辑器 */
     let flushed = false;
     try{
@@ -151,11 +154,14 @@ function closeTab(id, force){
       return;
     }
   }
+  const wasActive = S.active === id || linked.some(t => t.id === S.active);
+  for(const tab of linked){
+    if(tab._pane) tab._pane.remove();
+    S.tabs.splice(S.tabs.indexOf(tab), 1);
+  }
   const i = S.tabs.findIndex(t => t.id === id);
   if(i < 0) return;
-  const wasActive = S.active === id;
-  const dead = S.tabs[i];
-  if(dead && dead._pane) dead._pane.remove();
+  if(target._pane) target._pane.remove();
   S.tabs.splice(i, 1);
   if(wasActive){
     const next = S.tabs[i] || S.tabs[i-1] || null;
@@ -243,6 +249,20 @@ function renderContent(){
     box.innerHTML = '<div class="view-pane" id="repoView"></div><div id="editors"></div>';
   }
   const repo = $('#repoView'), eds = $('#editors');
+  const workspace = document.querySelector('.workspace');
+  workspace.classList.toggle('mod-workspace-view', t?.kind === 'mod-workspace');
+  if(t?.kind === 'mod-workspace'){
+    workspace.classList.remove('editing');
+    document.body.classList.remove('editing');
+    eds.classList.remove('on');
+    repo.classList.add('on');
+    PWModWorkspace.mount(repo, t);
+    return;
+  }
+  if(typeof PWModWorkspace !== 'undefined'){
+    PWModWorkspace.unmount();
+    PWModWorkspace.renderRail();
+  }
 
   if(!t){
     document.querySelector('.workspace').classList.remove('editing');
@@ -565,6 +585,9 @@ function normCard(c){
   if(c.ref && typeof c.ref === 'object') out.ref = c.ref;
   if(c.pluginData && typeof c.pluginData === 'object') out.pluginData = c.pluginData;
   if(c.armor && typeof c.armor === 'object') out.armor = c.armor;
+  /* 导入时的原始材质快照（恢复原图用），必须随卡片持久化 */
+  if(c.blockOriginals && typeof c.blockOriginals === 'object') out.blockOriginals = c.blockOriginals;
+  if(c.createOriginals && typeof c.createOriginals === 'object') out.createOriginals = c.createOriginals;
   if(c.ctex && typeof c.ctex === 'object') out.ctex = c.ctex;
   if(c.animDoc && typeof c.animDoc === 'object') out.animDoc = c.animDoc;
   if(c.thumb) out.thumb = c.thumb;

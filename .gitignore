@@ -45,3 +45,6 @@ Thumbs.db
 /android/local.properties
 *.apk
 *.aab
+
+# Local one-off analysis scripts
+/tools/_*.py

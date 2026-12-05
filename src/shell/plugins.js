@@ -38,8 +38,18 @@ const PWPlugins = (() => {
   const MAX_VERSIONS = 3;
   let installed = {};          // id -> { manifest, html, source, enabled, installedAt, versions? }
   const archives = new Map();
+  const localPackSessions = new WeakMap();
   let archiveSeq = 0;
   let centerPane = null;
+  /* 插件 ZIP API 的硬上限：输入文件、目录规模、单次 text/data 协议总量。
+     单条 entry 同时受 entry.size 与条目上限约束，避免用解压炸弹撑爆宿主。 */
+  const ZIP_MAX_INPUT_BYTES = 256 * 1024 * 1024;
+  const ZIP_MAX_ENTRIES = 50000;
+  const ZIP_MAX_CENTRAL_DIR_BYTES = 64 * 1024 * 1024;
+  const ZIP_TEXT_BATCH_LIMIT = Object.freeze({ maxEntryBytes: 16 * 1024 * 1024, maxTotalBytes: 64 * 1024 * 1024 });
+  const ZIP_DATA_BATCH_LIMIT = Object.freeze({ maxEntryBytes: 32 * 1024 * 1024, maxTotalBytes: 128 * 1024 * 1024 });
+  const PACK_API_UNAVAILABLE = 'PACK_API_UNAVAILABLE';
+  const API_UNAVAILABLE = 'API_UNAVAILABLE';
 
   function load(){
     try{
@@ -446,7 +456,7 @@ const PWPlugins = (() => {
       plugin:{ id:p.manifest.id, name:p.manifest.name, version:p.manifest.version, official:!!p.manifest.official },
       apiVersion:1, theme:S.theme,
       workspace: currentWS() ? { id:currentWS().id, name:currentWS().name } : null,
-      workspaces: WS.map(w => ({ id:w.id, name:w.name, count:cardCount(w) })),
+      workspaces: WS.map(w => ({ id:w.id, name:w.name, count:cardCount(w), assetLibrary:!!w.assetLibrary })),
       card: hit ? { id:hit.card.id, name:hit.card.name, badge:hit.card.badge, create:hit.card.create || null } : null
     };
   }
@@ -612,7 +622,7 @@ const PWPlugins = (() => {
     return {
       current: currentWS() ? { id:currentWS().id, name:currentWS().name } : null,
       workspaces: WS.map(w => ({
-        id:w.id, name:w.name, count:cardCount(w),
+        id:w.id, name:w.name, count:cardCount(w), assetLibrary:!!w.assetLibrary,
         cats:w.cats.map(c => ({ id:c.id, name:c.name, count:c.cards.length }))
       }))
     };
@@ -627,66 +637,163 @@ const PWPlugins = (() => {
     }
     return { id:ws.id, name:ws.name };
   }
-  function zipRead(params){
-    const input = params.buffer;
-    if(!input) throw new Error('缺少 ZIP 数据');
-    return PWArchive.read(input instanceof ArrayBuffer ? input : new Blob([input.buffer || input])).then(entries => {
-      const id = 'a' + (++archiveSeq);
-      const byName = new Map();
-      for(const entry of entries){
-        if(!byName.has(entry.name)) byName.set(entry.name, entry);
-      }
-      archives.set(id, byName);
-      // 只保留最近 3 个包，避免内存堆积
-      [...archives.keys()].slice(0, Math.max(0, archives.size - 3)).forEach(k => archives.delete(k));
-      return {
-        archiveId:id,
-        entries:entries.filter(e => !e.dir).map(e => ({ name:e.name, size:e.size, method:e.method }))
-      };
-    });
+  function registerArchive(entries, sessions){
+    const id = 'a' + (++archiveSeq);
+    const byName = new Map();
+    for(const entry of entries){
+      if(!entry.dir && !byName.has(entry.name)) byName.set(entry.name, entry);
+    }
+    sessions.set(id, { byName });
+    // 各官方工具保留当前输入和上一个包；普通 ZIP 会话仍按原有上限处理。
+    const max = sessions === archives ? 3 : 2;
+    while(sessions.size > max) sessions.delete(sessions.keys().next().value);
+    return { archiveId:id, entries:[...byName.values()].map(({name, size, method}) => ({name, size, method})) };
   }
-  async function readZipBatch(params, limit, decode){
-    const archive = archives.get(params.archiveId);
+  function zipInputBuffer(input){
+    if(input instanceof ArrayBuffer) return input;
+    /* 插件可能传 Uint8Array 视图；必须按 byteOffset/byteLength 截取，不能把整个底层 buffer 当 ZIP。 */
+    if(ArrayBuffer.isView(input)) return input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
+    if(input && typeof input.arrayBuffer === 'function') return input.arrayBuffer();
+    throw new Error('ZIP 数据格式不正确');
+  }
+  async function zipRead(params){
+    const input = params.buffer;
+    if(input == null) throw new Error('缺少 ZIP 数据');
+    const declared = input instanceof ArrayBuffer ? input.byteLength
+      : ArrayBuffer.isView(input) ? input.byteLength
+      : (typeof input.size === 'number' ? input.size : null);
+    if(declared != null && declared > ZIP_MAX_INPUT_BYTES) throw new Error('ZIP 文件超过大小限制（最大 256 MiB）');
+    const buf = await zipInputBuffer(input);
+    if(!buf.byteLength) throw new Error('缺少 ZIP 数据');
+    if(buf.byteLength > ZIP_MAX_INPUT_BYTES) throw new Error('ZIP 文件超过大小限制（最大 256 MiB）');
+    const entries = await PWArchive.read(buf, {
+      maxEntries: ZIP_MAX_ENTRIES,
+      maxCentralDirBytes: ZIP_MAX_CENTRAL_DIR_BYTES
+    });
+    return registerArchive(entries, archives);
+  }
+  function packApiUnavailable(message){
+    const err = new Error(message);
+    err.code = PACK_API_UNAVAILABLE;
+    return err;
+  }
+  function localPackKind(p){
+    const source = p.source;
+    if(p.manifest.id === 'block-library' && source === 'plugins/block-library/manifest.json') return 'blocks';
+    if(p.manifest.id === 'create-texture' && (source === 'plugin.json' || source === 'plugins/create-texture/manifest.json')) return 'create';
+    /* 来源不可用是「API 不可用」而不是包损坏；前端只应据此回退旧 zip.read。 */
+    throw packApiUnavailable('当前扩展安装来源不支持自动保存的本地内容包');
+  }
+  async function localPackCall(t, p, method, params){
+    need(p, 'zip.read');
+    if(typeof PWPackConvert === 'undefined' || typeof PWLocalPacks === 'undefined'){
+      throw packApiUnavailable('本地内容包模块不可用');
+    }
+    const kind = localPackKind(p);
+    if(!localPackSessions.has(t)) localPackSessions.set(t, new Map());
+    const sessions = localPackSessions.get(t);
+    if(method === 'pack.prepare'){
+      const {blob, entries} = await PWPackConvert.convert(kind, params.buffer, {
+        maxOutputBytes:PWLocalPacks.MAX_BYTES, verifyCRC:true
+      });
+      const result = registerArchive(entries, sessions);
+      Object.assign(sessions.get(result.archiveId), {blob, name:params.name});
+      return result;
+    }
+    if(method === 'pack.persist'){
+      const pending = sessions.get(params.archiveId);
+      if(!pending?.blob) throw new Error('没有待保存的归档，请重新选择');
+      if(!pending.saving) pending.saving = PWLocalPacks.save(kind, pending.name, pending.blob)
+        .then(saved => {
+          if(!saved || !saved.id) throw new Error('本地内容包保存失败');
+          delete pending.blob;
+          return saved;
+        })
+        .finally(() => { delete pending.saving; });
+      return pending.saving;
+    }
+    if(method === 'pack.restore'){
+      const pack = await PWLocalPacks.latest(kind);
+      if(!pack) return null;
+      const {id, name, size, updatedAt} = pack;
+      return {...registerArchive(pack.entries, sessions), id, name, size, updatedAt};
+    }
+    throw new Error('未知内容包操作');
+  }
+  async function readZipBatch(params, limit, decode, tab, guard){
+    const archive = (localPackSessions.get(tab)?.get(params.archiveId) || archives.get(params.archiveId))?.byName;
     if(!archive) throw new Error('ZIP 会话已过期，请重新载入资源包');
     const names = Array.isArray(params.names) ? params.names.slice(0, limit) : [];
+    const maxEntryBytes = guard ? guard.maxEntryBytes : Infinity;
+    const maxTotalBytes = guard ? guard.maxTotalBytes : Infinity;
+    const wanted = [];
+    let totalBytes = 0;
+    /* 先按目录声明大小做协议总额预检，避免边读边超限后才失败。 */
+    for(const name of names){
+      const entry = archive.get(name);
+      if(!entry || entry.dir) continue;
+      const size = Number(entry.size);
+      if(!Number.isFinite(size) || size < 0) throw new Error('ZIP 条目大小无效：' + name);
+      if(size > maxEntryBytes) throw new Error('ZIP 条目超过单次读取上限：' + name);
+      totalBytes += size;
+      if(totalBytes > maxTotalBytes) throw new Error('ZIP 单次读取总量超过上限');
+      wanted.push({ entry, size });
+    }
     const out = Object.create(null);
     const batchSize = 12;
-    for(let i = 0; i < names.length; i += batchSize){
-      const batch = names.slice(i, i + batchSize);
-      const values = await Promise.all(batch.map(async name => {
-        const entry = archive.get(name);
-        if(!entry) return;
-        try{ return decode(await entry.data(), name); }catch(_){}
+    for(let i = 0; i < wanted.length; i += batchSize){
+      const batch = wanted.slice(i, i + batchSize);
+      const values = await Promise.all(batch.map(async item => {
+        try{ return decode(await item.entry.data(item.size), item.entry.name); }catch(_){}
       }));
       for(let j = 0; j < batch.length; j++){
-        if(values[j] !== undefined) out[batch[j]] = values[j];
+        if(values[j] !== undefined) out[batch[j].entry.name] = values[j];
       }
     }
     return out;
   }
-  function zipTextBatch(params){
+  function zipTextBatch(params, tab){
     const dec = new TextDecoder('utf-8');
-    return readZipBatch(params, 5000, bytes => dec.decode(bytes).replace(/^\uFEFF/, ''));
+    return readZipBatch(params, 5000, bytes => dec.decode(bytes).replace(/^\uFEFF/, ''), tab, ZIP_TEXT_BATCH_LIMIT);
   }
-  function zipDataURLs(params){
+  function zipDataURLs(params, tab){
     return readZipBatch(params, 500, (bytes, name) => {
       const mime = /\.png$/i.test(name) ? 'image/png' : /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'application/octet-stream';
       return PWArchive.bytesDataURL(bytes, mime);
-    });
+    }, tab, ZIP_DATA_BATCH_LIMIT);
+  }
+  function isLocalPackApiUrl(url){
+    if(!url || typeof url.pathname !== 'string') return false;
+    let path = url.pathname;
+    try{ path = decodeURIComponent(path); }catch(_){}
+    path = path.replace(/\\/g, '/').toLowerCase();
+    const parts = [];
+    for(const part of path.split('/')){
+      if(!part || part === '.') continue;
+      if(part === '..'){ parts.pop(); continue; }
+      parts.push(part);
+    }
+    const normalized = '/' + parts.join('/');
+    return normalized === '/api/local-packs' || normalized.startsWith('/api/local-packs/');
   }
   async function netFetch(params){
     const raw = String(params.url || '').trim();
     if(!raw) throw new Error('缺少 URL');
     let url;
-    try{ url = new URL(raw, location.href).href; }
+    try{ url = new URL(raw, location.href); }
     catch(_){ throw new Error('URL 格式不正确'); }
-    if(!/^https?:/i.test(url)) throw new Error('只允许 http / https 地址');
+    if(url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('只允许 http / https 地址');
+    if(isLocalPackApiUrl(url)) throw new Error('不能通过 net.fetch 读取本机本地内容包接口');
     const max = Math.min(128 * 1024 * 1024, Math.max(1, +params.maxBytes || 64 * 1024 * 1024));
-    const res = await fetch(url, { cache:'no-store' });
+    const res = await fetch(url.href, { cache:'no-store' });
+    /* 跟随重定向后再校验最终 URL，防止用第三方地址 302 到本地内容包接口。 */
+    let finalUrl = null;
+    try{ finalUrl = new URL(res.url || url.href); }catch(_){}
+    if(finalUrl && isLocalPackApiUrl(finalUrl)) throw new Error('不能通过 net.fetch 读取本机本地内容包接口');
     if(!res.ok) throw new Error('HTTP ' + res.status);
     const buf = await res.arrayBuffer();
     if(buf.byteLength > max) throw new Error('文件超过大小限制');
-    return { buffer:buf, size:buf.byteLength, url };
+    return { buffer:buf, size:buf.byteLength, url:url.href };
   }
   function storageKey(id){ return 'pixelWorkshop_plugin_' + id; }
   function storageGet(t){
@@ -696,6 +803,72 @@ const PWPlugins = (() => {
   function storageSet(t, value){
     try{ localStorage.setItem(storageKey(t.payload.pluginId), JSON.stringify(value)); return true; }
     catch(_){ return false; }
+  }
+  function temporaryBlockCard(raw){
+    const bad = () => { throw new Error('临时方块的数据不完整或包含不支持的模型字段'); };
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    let data;
+    try{
+      const json = JSON.stringify(raw);
+      if(json.length > 4 * 1024 * 1024) throw new Error('size');
+      data = JSON.parse(json);
+    }catch(_){ throw new Error('临时方块的素材过大或无法读取'); }
+    const block = data?.block;
+    if(!record(block) || !record(block.textures) || typeof data.name !== 'string') bad();
+    const keyOK = key => /^[a-z0-9_][a-z0-9_.-]{0,127}$/i.test(key) && !Object.hasOwn(Object.prototype, key) && key !== 'prototype';
+    const model = block.model;
+    if(typeof model !== 'string' || !keyOK(model)) bad();
+    const textures = Object.entries(block.textures);
+    if(!textures.length || textures.length > 256 || textures.some(([key, url]) => !keyOK(key) || !temporaryImageData(url))) bad();
+    const mcmeta = Object.fromEntries(Object.entries(record(block.mcmeta) ? block.mcmeta : {})
+      .filter(([key, value]) => Object.hasOwn(block.textures, key) && record(value)));
+    let custom = null;
+    if(model === 'custom'){
+      const source = block.custom;
+      if(!record(source) || !Array.isArray(source.elements) || !source.elements.length || source.elements.length > 2048) bad();
+      const vector = (value, length) => Array.isArray(value) && value.length === length && value.every(n => Number.isFinite(n) && Math.abs(n) <= 1e6);
+      const elements = source.elements.map(el => {
+        if(!record(el) || !vector(el.from, 3) || !vector(el.to, 3) || !record(el.faces)) bad();
+        const faces = Object.fromEntries(Object.entries(el.faces).map(([direction, face]) => {
+          if(!['north','south','west','east','up','down'].includes(direction) || !record(face) ||
+            typeof face.texture !== 'string' || !face.texture.startsWith('#') || !Object.hasOwn(block.textures, face.texture.slice(1))) bad();
+          const out = { texture:face.texture };
+          if(vector(face.uv, 4)) out.uv = face.uv;
+          if([90,180,270].includes(face.rotation)) out.rotation = face.rotation;
+          if(Number.isInteger(face.tintindex)) out.tintindex = face.tintindex;
+          return [direction, out];
+        }));
+        if(!Object.keys(faces).length) bad();
+        const result = {from:el.from, to:el.to, faces};
+        if(el.shade === false) result.shade = false;
+        if(el.rotation){
+          const {axis, angle, origin, rescale} = el.rotation;
+          if(!['x','y','z'].includes(axis) || !Number.isFinite(angle) || !vector(origin, 3)) bad();
+          result.rotation = {axis, angle, origin, rescale:rescale === true};
+        }
+        return result;
+      });
+      const references = Object.fromEntries(Object.entries(record(source.textures) ? source.textures : {})
+        .filter(([key, path]) => Object.hasOwn(block.textures, key) && typeof path === 'string' && /^[a-z0-9_\-.:/]{1,240}$/i.test(path)));
+      custom = { name:'自定义模型', elements, textures:references };
+    }
+    return {
+      name:data.name.trim().slice(0, 100) || '方块', badge:'方块', meta:'方块 · 临时',
+      block:{model, custom, textures:Object.fromEntries(textures), mcmeta},
+      thumb:temporaryImageData(data.thumb) ? data.thumb : undefined
+    };
+  }
+  async function editTemporary(t, p, params){
+    need(p, 'library.read');
+    const stillCurrent = () => activeTab() === t && !!t._pluginFrame?.isConnected && pluginOf(t.payload.pluginId) === p && p.enabled !== false;
+    if(!stillCurrent()) throw new Error('请在当前素材扩展中打开临时编辑');
+    if(params.card){
+      openTemporaryCard('block', temporaryBlockCard(params.card));
+      return true;
+    }
+    if(!temporaryImageData(params.data)) throw new Error('临时编辑只接受内嵌图片');
+    const name = typeof params.name === 'string' ? params.name : '纹理';
+    return !!await openTemporaryTexture({name, url:params.data, mcmeta:params.mcmeta, anim:params.anim === true, stillCurrent});
   }
   async function apiCall(t, method, params){
     const p = pluginOf(t.payload.pluginId);
@@ -734,10 +907,12 @@ const PWPlugins = (() => {
       return true;
     }
     if(method === 'workspace.create'){ need(p, 'library.write'); return ensureWorkspace(params); }
+    if(method === 'pack.prepare' || method === 'pack.persist' || method === 'pack.restore') return localPackCall(t, p, method, params);
     if(method === 'zip.read'){ need(p, 'zip.read'); return zipRead(params); }
-    if(method === 'zip.textBatch'){ need(p, 'zip.read'); return zipTextBatch(params); }
-    if(method === 'zip.dataURLs'){ need(p, 'zip.read'); return zipDataURLs(params); }
+    if(method === 'zip.textBatch'){ need(p, 'zip.read'); return zipTextBatch(params, t); }
+    if(method === 'zip.dataURLs'){ need(p, 'zip.read'); return zipDataURLs(params, t); }
     if(method === 'net.fetch'){ need(p, 'network'); return netFetch(params); }
+    if(method === 'assets.editTemporary') return editTemporary(t, p, params);
     if(method === 'assets.fetchTextures'){
       need(p, 'library.read');
       if(typeof PWAssets === 'undefined' || !PWAssets.resolveTextures) return { textures:{} };
@@ -789,7 +964,9 @@ const PWPlugins = (() => {
     }
     if(method === 'storage.get') return storageGet(t);
     if(method === 'storage.set') return storageSet(t, params.value);
-    throw new Error('未知 API：' + method);
+    const unknown = new Error('未知 API：' + method);
+    unknown.code = API_UNAVAILABLE;
+    throw unknown;
   }
   /* ---------------- AI 只读预览宿主 ----------------
      预览 iframe 和正式插件一样是 opaque origin，但只开放只读 API。
@@ -816,7 +993,7 @@ const PWPlugins = (() => {
       theme:(typeof S !== 'undefined' ? S.theme : 'grass'),
       workspace:ws ? { id:ws.id, name:ws.name } : null,
       workspaces:(typeof WS !== 'undefined' && Array.isArray(WS))
-        ? WS.map(w => ({ id:w.id, name:w.name, count:(typeof cardCount === 'function' ? cardCount(w) : 0) }))
+        ? WS.map(w => ({ id:w.id, name:w.name, count:(typeof cardCount === 'function' ? cardCount(w) : 0), assetLibrary:!!w.assetLibrary }))
         : [],
       card:null,
       preview:true
@@ -852,14 +1029,14 @@ const PWPlugins = (() => {
     throw new Error('预览模式只读：预览宿主不支持 ' + String(method || ''));
   }
   async function handleApi(t, d){
-    const respond = (ok, result, error) => sendRaw(t, {
-      __pwPluginHost:1, type:'api-result', requestId:d.requestId, ok, result, error:error || null
+    const respond = (ok, result, error, code) => sendRaw(t, {
+      __pwPluginHost:1, type:'api-result', requestId:d.requestId, ok, result, error:error || null, code:code || null
     });
     try{
       const result = await apiCall(t, d.method, d.params || {});
       respond(true, result);
     }catch(err){
-      respond(false, null, err && err.message ? err.message : String(err));
+      respond(false, null, err && err.message ? err.message : String(err), err && err.code || null);
     }
   }
   window.addEventListener('message', e => {

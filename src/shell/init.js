@@ -98,6 +98,7 @@ function init(){
   if(typeof PWUpdates !== 'undefined') PWUpdates.init();
   if(typeof PWAgent !== 'undefined') PWAgent.init();
   if(typeof setupSidebar === 'function') setupSidebar();
+  if(typeof PWModWorkspace !== 'undefined') PWModWorkspace.init();
   renderWorkspaces();
   newTab('home', '首页');   // 默认首页标签
   renderStatus();
@@ -161,6 +162,11 @@ function init(){
     e.target.value = '';
   };
   $('#stripHint').textContent = '新建标签页，或点这里回到首页';
+  window.addEventListener('beforeunload', e => {
+    if(S.tabs.some(t => t._modSaving || (t._dirty && (t.payload?.modWorkspace || t.payload?._temp || t.payload?.blockPaint?.preserveLayout)))){
+      e.preventDefault(); e.returnValue = '';
+    }
+  });
   if(typeof PWTutorial !== 'undefined') setTimeout(() => PWTutorial.maybePromptFirstRun(), 180);
 
 }

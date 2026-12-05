@@ -87,6 +87,9 @@ const PWBridge = (() => {
   function inferKind(card, cat){
     if(!card) return 'texture';
     if(card.armor) return 'armor';
+    /* 机械动力扩展的卡片是方块族（多槽位 + 分支模型），统一按 block 建引用，
+       否则会因卡片所在大类别名称不同而在 block / texture 之间漂移。 */
+    if(card.create) return 'block';
     if(card.block || card.composite) return 'block';
     if(card.anim) return 'anim';
     const p = String(card.packPath || '');
@@ -98,6 +101,70 @@ const PWBridge = (() => {
     if(/物品|武器|工具|道具|item/i.test(catName)) return 'item';
     if(/盔甲|护甲|实体|equip/i.test(catName)) return 'equip';
     return 'texture';
+  }
+  /* 机械动力卡片的结构化元数据：只保留索引需要的字段，不带 dataURL / 分支几何 */
+  function createMetaOf(card){
+    const cr = card && card.create;
+    if(!cr) return null;
+    const slots = Array.isArray(cr.slots) ? cr.slots : [];
+    return {
+      pluginId: cr.pluginId || null,
+      blockId: cr.blockId || cr.family || null,
+      family: cr.family || cr.blockId || null,
+      zhName: cr.zhName || null,
+      category: cr.category || null,
+      textureCount: cr.textureCount || slots.length,
+      stateCount: cr.stateCount || null,
+      hasCT: !!cr.hasCT,
+      hasAnimation: !!cr.hasAnimation,
+      hasScroll: !!cr.hasScroll,
+      states: Array.isArray(cr.states) ? cr.states.slice(0, 80) : [],
+      models: Array.isArray(cr.models) ? cr.models.slice(0, 80) : [],
+      blockstates: Array.isArray(cr.blockstates) ? cr.blockstates.slice(0, 8) : [],
+      slots: slots.slice(0, 64).map(s => ({
+        role: s.role || null,
+        kind: s.kind || null,
+        name: s.name || s.label || null,
+        path: s.packPath || null,
+        vanilla: !!s.vanilla,
+        grid: s.grid || null,
+        animated: !!s.mcmeta
+      }))
+    };
+  }
+  async function dimensionsOf(card){
+    const d = dimsOf(card);
+    if(d) return d;
+    if(card && card.create && Array.isArray(card.create.slots)){
+      const slot = card.create.slots.find(s => s && s.data);
+      if(slot){
+        try{ const m = await measureImage(slot.data); if(m && m.w) return m.w + 'x' + m.h; }catch(_){}
+      }
+    }
+    return '';
+  }
+  /* 机械动力卡片的稳定英文 slug：
+     新卡有 family / blockId；旧卡从 blockstates 路径或首个纹理路径反推，
+     避免中文卡名统一退化成 block / block_2。 */
+  function createFamilyOf(card){
+    const cr = card && card.create;
+    if(!cr) return '';
+    if(cr.family) return String(cr.family);
+    if(cr.blockId) return String(cr.blockId);
+    const bs = Array.isArray(cr.blockstates) ? String(cr.blockstates[0] || '') : '';
+    const bm = /(?:^|\/)blockstates\/([^/]+)\.json$/i.exec(bs);
+    if(bm) return bm[1];
+    const slots = Array.isArray(cr.slots) ? cr.slots : [];
+    for(const slot of slots){
+      const p = String(slot && slot.packPath || '');
+      const pm = /\/textures\/block\/([^/]+)\.png$/i.exec(p);
+      if(pm) return pm[1].replace(/(?:_connected|_inner|_top|_window_single|_window|_single)$/i, '');
+    }
+    return '';
+  }
+  function slugBaseOf(card){
+    if(card && card.create) return createFamilyOf(card) || card.name;
+    return card && card.name;
   }
   function uniqueKey(used, key){
     if(!used.has(key)){ used.add(key); return key; }
@@ -167,7 +234,6 @@ const PWBridge = (() => {
       return { kind, files, blockFaces: null, mcmeta: null };
     }
     if(c.create && Array.isArray(c.create.slots)){
-      let metaOut = null;
       c.create.slots.forEach(slot => {
         if(!slot || !slot.data || !slot.packPath) return;
         const p = stripNsPrefix(slot.packPath);
@@ -179,7 +245,6 @@ const PWBridge = (() => {
           data: dataUrlToBase64(slot.data)
         });
         if(slot.mcmeta && typeof slot.mcmeta === 'object'){
-          metaOut = slot.mcmeta;
           files.push({
             role: 'mcmeta',
             path: p + '.mcmeta',
@@ -189,7 +254,9 @@ const PWBridge = (() => {
           });
         }
       });
-      return { kind, files, blockFaces: null, mcmeta: metaOut };
+      /* Create 是每个槽位各自带 mcmeta，资产级 mcmeta 没有单一含义；
+         具体槽位的 animated / .mcmeta 路径见 create.slots 与 paths。 */
+      return { kind, files, blockFaces: null, mcmeta: null };
     }
     if(c.block){
       const textures = (c.block && c.block.textures) || {};
@@ -337,30 +404,51 @@ const PWBridge = (() => {
     for(const item of items){
       const c = item.card;
       const kind = inferKind(c, item.cat);
-      const baseSlug = slugify(c.name, kind);
+      const baseSlug = slugify(slugBaseOf(c), kind);
       const refSlug = uniqueKey(usedRefs, kind + '\0' + baseSlug).split('\0')[1];
       const ref = 'clastar:' + kind + ':' + ns + ':' + refSlug;
       const extracted = await extractCardFiles(c, item.cat, ns, refSlug);
+      /* 机械动力四个罐共用 Create 的同一组 packPath，直接按 packPath 落盘会互相覆盖。
+         除兼容用的共享路径外，再给 Create 卡片写一份 cards/<refSlug>/ 独立副本；
+         paths 仍保留原始目标路径，stagingPaths 指向独立副本（顺序一一对应）。 */
+      const stagingDir = (includeFiles && c.create) ? ('cards/' + refSlug) : '';
+      const stagingRefs = [];
       const fileRefs = extracted.files.map(f => {
         if(includeFiles && f.data){
           files.push({ path: f.path, encoding: f.encoding, mime: f.mime, data: f.data, ref });
+          if(stagingDir){
+            const staged = stagingDir + '/' + f.path;
+            files.push({ path: staged, encoding: f.encoding, mime: f.mime, data: f.data, ref });
+            stagingRefs.push(staged);
+          }
         }
         return f.path;
       });
+      /* 侧栏缩略图优先使用卡片自己的 3D / 自适应缩略图，而不是第一张槽位贴图 */
+      let thumbnail = null;
+      if(includeFiles && c.thumb && /^data:image\//i.test(c.thumb)){
+        thumbnail = 'thumbnails/' + refSlug + '.png';
+        files.push({ path: thumbnail, encoding: 'base64', mime: 'image/png', data: dataUrlToBase64(c.thumb), ref });
+      }
       assets.push({
         id: c.id,
         ref,
         slug: refSlug,
         kind: extracted.kind || kind,
+        source: c.create ? 'create' : (c.block ? 'block' : c.composite ? 'composite' : c.armor ? 'armor' : null),
         name: c.name || refSlug,
         badge: c.badge || '',
-        dimensions: dimsOf(c),
+        dimensions: await dimensionsOf(c),
         workspaceId: item.ws.id,
         workspace: item.ws.name,
         category: item.cat.name,
         folder: item.folder ? item.folder.name : null,
         blockFaces: extracted.blockFaces,
         mcmeta: extracted.mcmeta,
+        create: createMetaOf(c),
+        thumbnail,
+        stagingDir: stagingDir || undefined,
+        stagingPaths: stagingRefs.length ? stagingRefs : undefined,
         paths: fileRefs
       });
     }
@@ -370,7 +458,7 @@ const PWBridge = (() => {
 
     const index = {
       schema: BRIDGE_SCHEMA,
-      appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '1.1.3',
+      appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '1.1.4',
       generatedAt: new Date().toISOString(),
       namespace: ns,
       activeWorkspaceId: activeWs ? activeWs.id : null,
@@ -388,15 +476,17 @@ const PWBridge = (() => {
     const c = hit.card;
     const cleanNs = slugify(ns || getNamespace(), 'pixel_workshop');
     const kind = inferKind(c, hit.cat);
-    const slug = slugify(c.name, kind);
+    const slug = slugify(slugBaseOf(c), kind);
     const ref = 'clastar:' + kind + ':' + cleanNs + ':' + slug;
     const extracted = await extractCardFiles(c, hit.cat, cleanNs, slug);
     return {
       id: c.id,
       ref,
       kind: extracted.kind || kind,
+      source: c.create ? 'create' : (c.block ? 'block' : c.composite ? 'composite' : c.armor ? 'armor' : null),
       name: c.name || slug,
-      dimensions: dimsOf(c),
+      dimensions: await dimensionsOf(c),
+      create: createMetaOf(c),
       workspace: hit.ws ? hit.ws.name : '',
       category: hit.cat ? hit.cat.name : '',
       folder: hit.folder ? hit.folder.name : null,
@@ -825,7 +915,7 @@ const PWBridge = (() => {
       const c = it.card;
       if(!c) return;
       const kind = inferKind(c, it.cat);
-      const baseSlug = slugify(c.name, kind);
+      const baseSlug = slugify(slugBaseOf(c), kind);
       const slug = uniqueKey(used, kind + '\0' + baseSlug).split('\0')[1];
       map[c.id] = 'clastar:' + kind + ':' + ns + ':' + slug;
     });
@@ -845,7 +935,7 @@ const PWBridge = (() => {
     const c = (item && item.card) || {};
     const map = refMap();
     if(c.id && map[c.id]) return map[c.id];
-    return 'clastar:' + inferKind(item && item.card, item && item.cat) + ':' + getNamespace() + ':' + slugify(c.name, 'block');
+    return 'clastar:' + inferKind(item && item.card, item && item.cat) + ':' + getNamespace() + ':' + slugify(slugBaseOf(c), 'block');
   }
 
   function findWorkshopCard(opts){
@@ -913,7 +1003,7 @@ const PWBridge = (() => {
         ctx = off.getContext('2d');
         W = H = size;
         DPR = 1;
-        state.yaw = -35; state.pitch = -25; state.zoom = 1;
+        state.yaw = -145; state.pitch = 25; state.zoom = 1;
         state.hl = false; state.grid = false; state.sel = null;
         draw();
       }finally{
@@ -1011,9 +1101,33 @@ const PWBridge = (() => {
   async function actionRenderBlock(args){
     const hit = findWorkshopCard({ cardId: args.cardId, name: args.name, namespace: args.namespace });
     const card = hit.card;
-    if(!card.block) throw mkErr('E_NOT_BLOCK', '该卡片不是方块材质卡（没有 block 数据）：' + (card.name || card.id));
     const size = clampInt(args.size, 64, 2048, 320);
     const started = Date.now();
+    /* 机械动力卡片没有 block 字段，但导入时已生成 3D 缩略图 / 主槽位纹理；
+       用它做只读预览，避免 MCP 的 render_block 直接报 E_NOT_BLOCK。 */
+    if(!card.block && card.create){
+      const slots = Array.isArray(card.create.slots) ? card.create.slots : [];
+      const slot = slots.find(s => s && s.data);
+      const src = card.thumb || card.full || (slot && slot.data);
+      if(!src) throw mkErr('E_RENDER_EMPTY', '该 Create 卡片没有缩略图或槽位纹理可渲染：' + (card.name || card.id));
+      const png = await upscaleDataUrl(src, size);
+      return {
+        cardId: card.id,
+        ref: hit.ref,
+        name: card.name || hit.ref,
+        kind: 'block',
+        source: 'create',
+        model: card.create.family || card.create.blockId || null,
+        faces: slots.map(s => s && (s.role || s.name || s.packPath)).filter(Boolean).slice(0, 64),
+        size, width: size, height: size, mime: 'image/png',
+        workspace: hit.ws ? hit.ws.name : '',
+        category: hit.cat ? hit.cat.name : '',
+        preview: (card.thumb || card.full) ? 'card-thumb' : 'slot-texture',
+        renderMs: Date.now() - started,
+        dataUrl: png
+      };
+    }
+    if(!card.block) throw mkErr('E_NOT_BLOCK', '该卡片不是方块材质卡（没有 block / create 数据）：' + (card.name || card.id));
     const png = await renderBlockPng(card, size);
     return {
       cardId: card.id,
@@ -1153,6 +1267,8 @@ const PWBridge = (() => {
       return {
         layerModel: 'create-slots',
         layerSource: 'card',
+        source: 'create',
+        create: createMetaOf(card),
         layers: layers,
         note: '创建器卡片：每个槽位对应资源包里的一张 PNG，没有混合模式。'
       };

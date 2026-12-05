@@ -1,7 +1,7 @@
 /* ============================================================
    素材库：原版 / 模组纹理参考
-   - 数据放在隐藏的 assetLibrary 工作区，不进入项目工作区列表
-   - 现有仓库素材选择器会自动读取
+   - 旧卡片和单图仍在隐藏的 assetLibrary 工作区
+   - JAR / ZIP 素材来自独立本地包；只在需要时读取 PNG
    ============================================================ */
 const PWAssets = (() => {
   const WS_NAME = '素材库';
@@ -16,9 +16,20 @@ const PWAssets = (() => {
   let localCatalog = null;
   let localCache = null;
   let localPromise = null;
+  let packPromise = null, packError = '', importing = false;
+  const packs = new Map(), packCards = new Map();
+  const archiveCache = new Map(), opening = new Map();
+  const PACK_CACHE_BYTES = 96 * 1024 * 1024;
+  const META_BYTES = 256 * 1024;
+  const PACK_FAV_KEY = 'pixelWorkshop_packFavorites_v1';
+  const packFavorites = new Set();
+  try{
+    const ids = JSON.parse(localStorage.getItem(PACK_FAV_KEY) || '[]');
+    if(Array.isArray(ids)) ids.forEach(id => packFavorites.add(id));
+  }catch(_){}
   const CAT_RANK = { block:0, item:1, entity:2, particle:3, trims:4, painting:5, environment:6, effect:7, mob_effect:8, gui:9, map:10, colormap:11, models:12, misc:13, font:14, other:15 };
-  let state = { query:'', group:'全部', ns:'全部', cat:'全部', fav:false, sort:'name', selected:null, page:0, pageSize:120 };
-let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 页 */
+  let state = { query:'', group:'全部', ns:'全部', cat:'全部', pack:'', fav:false, sort:'name', selected:null, page:0, pageSize:120 };
+  let lastFilterFP = '';   /* 筛选条件变了就回到第 1 页 */
 
   function ensureWorkspace(){
     let w = WS.find(x => x.assetLibrary);
@@ -57,13 +68,110 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     });
     return localCache;
   }
+  function localAssets(){ return [...localCards(), ...packCards.values()]; }
   function allCards(){
     const out = [];
     const w = WS.find(x => x.assetLibrary);
     if(w) w.cats.forEach(cat => cat.cards.forEach(c => { if(c && c.ref && c.type !== 'folder') out.push({ card:c, cat }); }));
-    return out.concat(localCards());
+    return out.concat(localAssets());
   }
-  async function ensureLocal(){
+  function rememberArchive(id, size, entries){
+    const archive = {size, entries, byName:new Map(entries.map(e => [e.name, e]))};
+    archiveCache.delete(id);
+    archiveCache.set(id, archive);
+    let total = 0;
+    for(const cached of archiveCache.values()) total += cached.size;
+    while(total > PACK_CACHE_BYTES && archiveCache.size > 1){
+      const oldest = archiveCache.keys().next().value;
+      total -= archiveCache.get(oldest).size;
+      archiveCache.delete(oldest);
+    }
+    return archive;
+  }
+  async function packArchive(id){
+    const cached = archiveCache.get(id);
+    if(cached){ archiveCache.delete(id); archiveCache.set(id, cached); return cached; }
+    if(!opening.has(id)) opening.set(id, PWLocalPacks.open('textures', id).then(pack => {
+      if(!pack) throw new Error('本地内容包不存在');
+      if(!packs.has(id)) throw new Error('本地内容包已移除');
+      return rememberArchive(id, pack.blob.size, pack.entries);
+    }).finally(() => opening.delete(id)));
+    return opening.get(id);
+  }
+  async function buildPackCards(entries, textures){
+    const metaEntries = new Map();
+    const dec = new TextDecoder();
+    for(const e of entries){
+      if(/\.png\.mcmeta$/i.test(e.name)) metaEntries.set(e.name.replace(/\.mcmeta$/i, ''), e);
+    }
+    if(!textures.length) throw new Error('本地内容包内没有可用的纹理');
+    const rows = [];
+    for(const {name:path, width, height} of textures){
+      const cls = classify(path);
+      let mcmeta = null;
+      const sidecar = metaEntries.get(path);
+      if(sidecar){
+        try{ mcmeta = parseTextureMcmeta(dec.decode(await sidecar.data(META_BYTES))); }catch(_){}
+      }
+      const size = textureFrameSize(width, height, mcmeta);
+      const name = path.split('/').pop().replace(/\.png$/i, '');
+      const card = {
+        name, type:'item', anim:size.frames > 1, texSize:size,
+        meta:`${texturePreviewLabel(size)} · ${cls.namespace} · ${CAT_LABEL[cls.category] || cls.category}`,
+        badge:size.frames > 1 ? '动画' : '素材',
+        ref:{...cls, path, width, height, mcmeta}
+      };
+      rows.push({card, cat:{name:cls.group}});
+    }
+    return rows;
+  }
+  function putPack(pack, rows){
+    for(const row of packs.get(pack.id)?.rows || []) packCards.delete(row.card.id);
+    packs.set(pack.id, {...pack, rows});
+    for(const row of rows){
+      const {card} = row;
+      card.id = 'pack:' + pack.id + ':' + card.ref.path;
+      card.packId = pack.id;
+      Object.assign(card.ref, {source:pack.name, addedAt:pack.updatedAt, favorite:packFavorites.has(card.id)});
+      packCards.set(card.id, row);
+    }
+    pluginTexCache.clear();
+  }
+  let loadingPacks = false;
+  function ensurePacks(){
+    if(!packPromise){
+      loadingPacks = true;
+      packError = '';
+      packPromise = (async () => {
+        for(const pack of await PWLocalPacks.list('textures')){
+          packs.set(pack.id, pack);
+          try{
+            const archive = await packArchive(pack.id);
+            const textures = await PWPackConvert.textureIndex(archive.entries);
+            putPack(pack, await buildPackCards(archive.entries, textures));
+          }catch(err){
+            pack.error = err.message || String(err);
+            archiveCache.delete(pack.id);
+          }
+        }
+      })().catch(err => {
+        packError = err.message || String(err);
+      }).finally(() => {
+        if(packError) packPromise = null;
+        loadingPacks = false;
+        if(page?.isConnected) render(page);
+      });
+    }
+    return packPromise;
+  }
+  async function readPackTexture(card){
+    const entry = (await packArchive(card.packId)).byName.get(card.ref.path);
+    if(!entry) throw new Error('本地内容包中找不到这张纹理');
+    return new Blob([await entry.data(Math.min(entry.size, PWLocalPacks.MAX_BYTES))], {type:'image/png'});
+  }
+  async function packTextureURL(card){ return blobToDataURL(await readPackTexture(card)); }
+
+  function ensureLegacy(){
     if(localPromise) return localPromise;
     localPromise = fetch('local/vanilla/catalog.json', { cache:'no-store', signal:AbortSignal.timeout(4500) })
       .then(res => {
@@ -84,9 +192,59 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       });
     return localPromise;
   }
-  function init(){ ensureLocal(); }
-  function cardById(id){ return allCards().find(x => x.card.id === id) || null; }
+  function ensureLocal(){ return Promise.all([ensureLegacy(), ensurePacks()]); }
+  function init(){ ensureLegacy(); }
+  function cardById(id){ return packCards.get(id) || allCards().find(x => x.card.id === id) || null; }
   function groupOf(ref){ return ref.group || (ref.namespace === 'minecraft' ? '原版' : ref.namespace === 'local' ? '本地' : '模组'); }
+
+  const previewQueue = [];
+  let previewing = 0;
+  function pumpPreviews(){
+    while(previewing < 4 && previewQueue.length){
+      const task = previewQueue.shift();
+      previewing++;
+      const done = () => { previewing--; pumpPreviews(); };
+      task().then(done, done);
+    }
+  }
+  customElements.define('pw-pack-preview', class extends HTMLElement {
+    connectedCallback(){
+      const token = this.previewToken = {};
+      PWTexturePreviews.track(this, () => {
+        PWTexturePreviews.untrack(this);
+        previewQueue.push(async () => {
+          if(this.previewToken !== token) return;
+          try{
+            const card = packCards.get(this.dataset.id)?.card;
+            if(!card) throw new Error('素材已移除');
+            const blob = await readPackTexture(card);
+            if(this.previewToken !== token) return;
+            this.previewURL = URL.createObjectURL(blob);
+            this.innerHTML = texturePreviewHTML(card, this.previewURL, {alt:this.dataset.alt});
+            const img = this.querySelector('img');
+            if(img) await img.decode();
+          }catch(_){
+            if(this.previewToken !== token) return;
+            this.textContent = '预览不可用';
+            if(this.previewURL) URL.revokeObjectURL(this.previewURL);
+            this.previewURL = null;
+          }
+        });
+        pumpPreviews();
+        return Infinity;
+      });
+    }
+    disconnectedCallback(){
+      PWTexturePreviews.untrack(this);
+      this.previewToken = null;
+      if(this.previewURL) URL.revokeObjectURL(this.previewURL);
+      this.previewURL = null;
+      this.replaceChildren();
+    }
+  });
+  function packPreviewHTML(card, alt){
+    return `<pw-pack-preview data-id="${esc(card.id)}"${alt ? ` data-alt="${esc(alt)}"` : ''}></pw-pack-preview>`;
+  }
 
   function open(){
     if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('asset-library')){
@@ -107,7 +265,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
           <button class="btn sm" id="asPng">导入 PNG</button>
           <button class="btn sm" id="asZip">导入 ZIP / JAR</button>
           <button class="btn sm" id="asDir">导入文件夹</button>
-          <button class="btn sm" id="asLocalHelp" title="本地原版内容包说明">本地素材说明</button>
+          <button class="btn sm" id="asLocalHelp">本地素材说明</button>
         </div>
       </div>
       <div class="scroll as-scroll">
@@ -118,6 +276,11 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
               <h3>来源</h3>
               <div class="as-groups" id="asGroups"></div>
             </div>
+            <div class="as-block as-packs">
+              <label class="as-field">已保存的内容包<select id="asPack"><option value="">全部素材</option></select></label>
+              <div id="asPackNote" class="as-tip" role="status"></div>
+              <button type="button" class="btn sm" id="asRemovePack" hidden>移除所选内容包</button>
+            </div>
             <div class="as-block">
               <label class="as-field">命名空间<select id="asNs"><option value="全部">全部</option></select></label>
               <label class="as-field">分类<select id="asCat"><option value="全部">全部</option></select></label>
@@ -125,7 +288,6 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
                 <option value="name">名称</option><option value="recent">最近导入</option><option value="size">尺寸</option>
               </select></label>
             </div>
-            <div class="as-tip">导入 vanilla / mod 的 jar 或资源包 ZIP 后，会按 <code>assets/&lt;namespace&gt;/textures</code> 自动归类。素材库不会出现在项目工作区列表里。</div>
           </aside>
           <main class="as-main">
             <div class="as-toolbar">
@@ -160,8 +322,8 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     t._pane = pane;
     page = pane;
     bind(pane);
+    ensureLocal();
     render(pane);
-    ensureLocal().then(() => render(pane));
   }
 
   function bind(pane){
@@ -192,7 +354,16 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => render(pane), 140);
     });
+    q('#asFav').checked = state.fav;
+    q('#asSearch').value = state.query;
+    q('#asSort').value = state.sort;
     q('#asFav').addEventListener('change', e => { state.fav = e.target.checked; render(pane); });
+    q('#asPack').addEventListener('change', e => {
+      state.pack = e.target.value;
+      resetPackFilter();
+      render(pane);
+    });
+    q('#asRemovePack').onclick = () => removePack(state.pack);
     q('#asNs').addEventListener('change', e => { state.ns = e.target.value; render(pane); });
     q('#asCat').addEventListener('change', e => { state.cat = e.target.value; render(pane); });
     q('#asSort').addEventListener('change', e => { state.sort = e.target.value; render(pane); });
@@ -227,18 +398,21 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       const b = e.target.closest('[data-as-act]'); if(!b) return;
       const act = b.dataset.asAct;
       if(act === 'ref') useAsReference(state.selected);
+      else if(act === 'temporary') editTemporary(state.selected, b);
       else if(act === 'copy') copyToProject(state.selected);
       else if(act === 'path') copyPath(state.selected);
       else if(act === 'fav') toggleFavorite(state.selected, pane);
       else if(act === 'del') deleteAsset(state.selected, pane);
     });
-    page.addEventListener('dragover', e => {
-      if(e.dataTransfer && [...e.dataTransfer.types].includes('Files')){ e.preventDefault(); e.stopPropagation(); page.classList.add('drop-on'); }
+    const area = q('.asset-page');
+    pane.addEventListener('dragover', e => {
+      if(e.dataTransfer && [...e.dataTransfer.types].includes('Files')){ e.preventDefault(); e.stopPropagation(); area.classList.add('drop-on'); }
     }, true);
-    page.addEventListener('dragleave', e => { if(e.target === page) page.classList.remove('drop-on'); }, true);
-    page.addEventListener('drop', async e => {
+    pane.addEventListener('dragleave', e => { if(!pane.contains(e.relatedTarget)) area.classList.remove('drop-on'); }, true);
+    pane.addEventListener('drop', async e => {
       if(!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
-      e.preventDefault(); e.stopPropagation(); page.classList.remove('drop-on');
+      e.preventDefault(); e.stopPropagation(); area.classList.remove('drop-on');
+      dragDepth = 0; showDrop(false);
       const files=[...e.dataTransfer.files];
       const archives=files.filter(f => /\.(zip|jar)$/i.test(f.name) || /zip|java-archive/.test(f.type));
       const images=files.filter(f => /^image\//.test(f.type));
@@ -247,16 +421,43 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     }, true);
   }
 
+  function resetPackFilter(){
+    Object.assign(state, {query:'', group:'全部', ns:'全部', cat:'全部', fav:false, selected:null, page:0});
+    if(!page?.isConnected) return;
+    page.querySelector('#asSearch').value = '';
+    page.querySelector('#asFav').checked = false;
+  }
+  function renderPacks(pane){
+    const select = pane.querySelector('#asPack');
+    const list = [...packs.values()].sort((a,b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name, 'zh'));
+    select.innerHTML = '<option value="">全部素材</option>' + list.map(pack =>
+      `<option value="${esc(pack.id)}">${esc(pack.name)}${pack.error ? '（无法读取）' : ''}</option>`).join('');
+    if(!packs.has(state.pack)) state.pack = '';
+    select.value = state.pack;
+    const selected = packs.get(state.pack);
+    pane.querySelector('#asRemovePack').hidden = !selected || loadingPacks;
+    const bytes = list.reduce((n, pack) => n + pack.size, 0);
+    const size = bytes < 1024 * 1024 ? (bytes / 1024).toFixed(1) + ' KiB' : (bytes / 1024 / 1024).toFixed(1) + ' MiB';
+    pane.querySelector('#asPackNote').textContent = loadingPacks ? '正在索引已保存的内容包…'
+      : packError ? '本地包读取失败：' + packError
+      : selected?.error ? '无法读取：' + selected.error
+      : list.length ? `${list.length} 个包 · ${size}`
+      : '导入 ZIP / JAR 后自动保存，下次打开无需原文件。';
+  }
   function render(pane){
-    if(!pane) return;
-    const cards = allCards();
+    if(!pane?.isConnected) return;
+    renderPacks(pane);
+    const all = allCards();
+    const cards = state.pack ? packs.get(state.pack)?.rows || [] : all;
     const q = pane.querySelector('#asSummary');
     const total = cards.length;
     const localCount = cards.filter(x => x.card.local).length;
     const bytes = cards.reduce((n,x) => n + (x.card.local ? 0 : (x.card.full ? x.card.full.length : 0)), 0);
+    const packedCount = packCards.size;
     const summaryBits = [];
     if(localCount) summaryBits.push(localCount + ' 原版引用（本地）');
-    if(bytes) summaryBits.push((bytes/1024/1024).toFixed(1) + ' MB 本地数据');
+    if(packedCount && !state.pack) summaryBits.push(packedCount + ' 张来自内容包');
+    if(bytes) summaryBits.push((bytes/1024/1024).toFixed(1) + ' MB 卡片数据');
     if(q) q.innerHTML = `<b>${total}</b> 张素材<span>${summaryBits.join(' · ') || '本地素材库'}</span>`;
     const counts = {全部:total, 原版:0, 模组:0, 本地:0, 收藏:0};
     cards.forEach(x => {
@@ -279,7 +480,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
       catSel.innerHTML='<option value="全部">全部</option>'+cs.map(c=>`<option value="${esc(c)}">${esc(CAT_LABEL[c]||c)}</option>`).join('');
       catSel.value = cs.includes(old)||old==='全部'?old:'全部'; state.cat=catSel.value;
     }
-    const fp = [state.query, state.group, state.ns, state.cat, state.sort, state.fav].join('|');
+    const fp = [state.query, state.group, state.ns, state.cat, state.pack, state.sort, state.fav].join('|');
     if(fp !== lastFilterFP){ lastFilterFP = fp; state.page = 0; }
     const list=filtered(cards);
     /* 素材库动辄几千张，一次全塞进 DOM 会明显卡顿：分页 + 图片懒加载 */
@@ -294,14 +495,16 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     if(count) count.textContent=cards.length ? `${list.length} / ${cards.length}` : '';
     if(grid){
       if(!list.length){
-        grid.innerHTML = `<div class="as-empty"><b>素材库还是空的</b><span>拖入 PNG、vanilla / mod 的 jar，或资源包 ZIP。<br>导入后可以查看、收藏，或在编辑器里作为参考图。</span></div>`;
+        const label = loadingPacks ? '正在索引本地内容包…' : total ? '没有符合筛选条件的素材' : '没有可显示的素材';
+        grid.innerHTML = `<div class="as-empty"><b>${label}</b>${!total && !loadingPacks && !state.pack
+          ? '<span>拖入 PNG、模组 JAR 或资源包 ZIP。<br>导入后可以查看、收藏，或在编辑器里作为参考图。</span>' : ''}</div>`;
       }else{
         grid.innerHTML=pageList.map(x=>{
           const c=x.card, r=c.ref;
           const anim=isTextureAnimation(c)?'<i class="as-badge anim">动画</i>':'';
           const fav=r.favorite?'<i class="as-badge fav">★</i>':'';
-          return `<button class="as-card${state.selected===c.id?' on':''}" data-asset="${c.id}" title="${esc(c.name+' · '+(r.namespace||'local')+'/'+(r.path||''))}">
-            <span class="as-thumb">${texturePreviewHTML(c, c.thumb || c.full, {lazy:true})}</span>
+          return `<button class="as-card${state.selected===c.id?' on':''}" data-asset="${esc(c.id)}" title="${esc(c.name+' · '+(r.namespace||'local')+'/'+(r.path||''))}">
+            <span class="as-thumb">${c.packId ? packPreviewHTML(c) : texturePreviewHTML(c, c.thumb || c.full, {lazy:true})}</span>
             <span class="as-name">${esc(c.name)}</span>
             <span class="as-meta">${esc(r.namespace||'local')} · ${esc(CAT_LABEL[r.category]||r.category||'其他')}</span>
             ${anim}${fav}
@@ -363,7 +566,7 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     const c=hit.card, r=c.ref;
     const size=cardTextureFrameSize(c, r.width, r.height);
     box.innerHTML = `
-      <div class="as-preview">${texturePreviewHTML(c, c.full || c.thumb, {alt:c.name})}</div>
+      <div class="as-preview">${c.packId ? packPreviewHTML(c, c.name) : texturePreviewHTML(c, c.full || c.thumb, {alt:c.name})}</div>
       <h3>${esc(c.name)}</h3>
       <div class="as-detail-meta">
         <div><span>来源</span><b>${esc(groupOf(r))}</b></div>
@@ -375,10 +578,11 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         ${cardTextureMcmeta(c)?.animation?'<div><span>动画</span><b>有 .mcmeta</b></div>':''}
       </div>
       <div class="as-detail-actions">
-        <button class="btn pri" data-as-act="ref">设为参考图</button>
+        <button class="btn pri" data-as-act="temporary" title="打开独立副本，不修改原素材">临时编辑</button>
+        <button class="btn" data-as-act="ref">设为参考图</button>
         <button class="btn" data-as-act="copy">复制到工作区</button>
         <button class="btn sm" data-as-act="path">复制路径</button>
-        ${c.local ? '<span class="as-local-note">本地原版资产 · 不随 GitHub 上传</span>' : `<button class="btn sm" data-as-act="fav">${r.favorite?'取消收藏':'收藏'}</button><button class="btn sm danger" data-as-act="del">删除</button>`}
+        ${c.local ? '<span class="as-local-note">本地原版资产 · 不随 GitHub 上传</span>' : `<button class="btn sm" data-as-act="fav">${r.favorite?'取消收藏':'收藏'}</button>${c.packId ? '' : '<button class="btn sm danger" data-as-act="del">删除</button>'}`}
       </div>
       <p class="as-detail-tip">双击素材可直接设为参考图。参考图会进入当前/最近一次动画编辑器的「参考图」面板。</p>`;
   }
@@ -415,56 +619,32 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
   }
 
   async function importArchive(file){
-    showImport(true, `读取 ${file.name}…`);
-    let entries;
-    try{ entries=await PWArchive.read(file); }
-    catch(err){ showImport(false); toast('ZIP 读取失败：'+err.message); return; }
-    const metaMap=new Map();
-    for(const e of entries){
-      if(e.dir || !/\.png\.mcmeta$/i.test(e.name)) continue;
-      try{ metaMap.set(e.name.replace(/\\/g,'/').replace(/\.mcmeta$/i,''), parseTextureMcmeta(new TextDecoder().decode(await e.data()))); }catch(_){}
+    if(importing || removingPack) return;
+    importing = true;
+    showImport(true, `筛选 ${file.name} 中的纹理…`);
+    let converted = false;
+    try{
+      await ensurePacks();
+      const {blob, entries, textures} = await PWPackConvert.convert('textures', file, {
+        maxOutputBytes:PWLocalPacks.MAX_BYTES, verifyCRC:true
+      });
+      const rows = await buildPackCards(entries, textures);
+      converted = true;
+      updateImport(2, 3, `正在保存 ${rows.length} 张纹理到本地内容包…`);
+      const pack = await PWLocalPacks.save('textures', file.name, blob);
+      const duplicate = packs.has(pack.id);
+      putPack(pack, rows);
+      rememberArchive(pack.id, blob.size, entries);
+      state.pack = pack.id;
+      resetPackFilter();
+      toast(duplicate ? `已保存相同内容包（${rows.length} 张），没有重复存储` : `已保存 ${rows.length} 张纹理到本地包，下次打开会自动恢复`);
+      return pack;
+    }catch(err){
+      toast((converted ? '未能保存本地包，原有素材未变：' : '导入失败：') + (err.message || err));
+    }finally{
+      importing = false;
+      showImport(false);
     }
-    const images=entries.filter(e => !e.dir && /\.png$/i.test(e.name) && !/^__MACOSX\//i.test(e.name) && !/(^|\/)pack\.png$/i.test(e.name));
-    if(!images.length){ showImport(false); toast('压缩包里没有 PNG 纹理'); return; }
-    const cap=1200;
-    if(images.length>cap) toast(`包里有 ${images.length} 张 PNG，本次只导入前 ${cap} 张`);
-    const list=images.slice(0,cap);
-    const w=workspace();
-    let added=0,dup=0,failed=0,done=0;
-    for(const e of list){
-      try{
-        const path=e.name.replace(/\\/g,'/');
-        const cls=classify(path);
-        if(exists(w,cls.namespace,path)){ dup++; }
-        else{
-          const blob=new Blob([await e.data()],{type:'image/png'});
-          const im=await imageOfBlob(blob);
-          const mcmeta=metaMap.get(path)||null;
-          const size=textureFrameSize(im.naturalWidth, im.naturalHeight, mcmeta || {});
-          const rec=encodeImage(im, size.frames > 1 ? Infinity : 256);
-          const ti=size.frames > 1 ? makeThumbInfo(im,size.w,size.h) : null;
-          const card={
-            id:'a'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),
-            name:path.split('/').pop().replace(/\.png$/i,''),
-            meta:`${texturePreviewLabel(size)} · ${cls.namespace} · ${CAT_LABEL[cls.category]||cls.category}`,
-            badge:size?.frames>1?'动画':'素材', anim:size?.frames>1, type:'item',
-            thumb:ti?ti.url:rec.thumb, thumbW:ti?ti.w:rec.thumbW, thumbH:ti?ti.h:rec.thumbH, full:rec.full,
-            ref:{namespace:cls.namespace,path,category:cls.category,group:cls.group,source:file.name,width:rec.w,height:rec.h,addedAt:Date.now(),favorite:false,mcmeta}
-          };
-          if(size) card.texSize=size;
-          if(mcmeta) card.mcmeta=mcmeta;
-          addCard(w,cls.group,card);
-          added++;
-        }
-      }catch(_){ failed++; }
-      done++;
-      if(done%5===0 || done===list.length) updateImport(done,list.length,`正在导入 ${done}/${list.length}`);
-      if(done%3===0) await new Promise(r=>requestAnimationFrame(r));
-    }
-    saveData();
-    showImport(false);
-    render(page);
-    toast(`素材库：新增 ${added}，重复 ${dup}${failed?'，失败 '+failed:''}`);
   }
 
   function classify(path){
@@ -529,14 +709,26 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     const any=S.tabs.slice().reverse().find(isRefEditor);
     return any||null;
   }
+  async function editTemporary(id, button){
+    const card = assetById(id);
+    if(!card || button.disabled) return;
+    const stillCurrent = () => button.isConnected && state.selected === id && activeTab()?.kind === 'assets';
+    button.disabled = true;
+    try{
+      const url = card.packId ? await packTextureURL(card) : card.ref.localURL || card.full;
+      await openTemporaryTexture({name:card.name, url, mcmeta:cardTextureMcmeta(card), texSize:card.texSize, anim:!!card.anim, stillCurrent});
+    }catch(err){ toast('打开临时编辑失败：' + err.message); }
+    finally{ button.disabled = false; }
+  }
   async function useAsReference(id){
     const c=assetById(id); if(!c){ toast('先选一张素材'); return; }
     const t=editorForReference();
     if(!t || !t._frame){ toast('先打开一个纹理 / 动画编辑器，再点「设为参考图」'); return; }
     try{
       const w=t._frame.contentWindow;
-      const url=await textureReferenceURL(c.full || c.thumb, c);
-      if(typeof w.rpLoadImage!=='function') throw new Error('当前编辑器没有参考图面板');
+      const source = c.packId ? await packTextureURL(c) : c.full || c.thumb;
+      const url=await textureReferenceURL(source, c);
+      if(!S.tabs.includes(t) || typeof w.rpLoadImage!=='function') throw new Error('当前编辑器没有参考图面板');
       activateTab(t.id);
       w.rpLoadImage(url);
       toast('已设为参考图：'+c.name);
@@ -553,17 +745,35 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
   function toggleFavorite(id,pane){
     const c=assetById(id); if(!c) return;
     if(c.local){ toast('原版资产不支持收藏'); return; }
-    c.ref.favorite=!c.ref.favorite;
-    saveData(); render(pane||page);
-    toast(c.ref.favorite?'已收藏':'已取消收藏');
+    const favorite = !c.ref.favorite;
+    if(c.packId){
+      const next = new Set(packFavorites);
+      if(favorite) next.add(id); else next.delete(id);
+      try{ localStorage.setItem(PACK_FAV_KEY, JSON.stringify([...next])); }
+      catch(_){ toast('收藏未保存：本地存储空间不足或不可用'); return; }
+      if(favorite) packFavorites.add(id); else packFavorites.delete(id);
+    }
+    c.ref.favorite = favorite;
+    const saved = c.packId || saveData();
+    render(pane||page);
+    toast(!saved ? '收藏变更未保存' : favorite ? '已收藏' : '已取消收藏');
   }
   async function copyToProject(id){
     const c=assetById(id); if(!c) return;
     const ws=currentWS();
-    if(!ws){ toast('先新建一个项目工作区'); return; }
-    if(!ws.cats.length) ws.cats.push({id:uidWs(),name:'默认',open:true,cards:[]});
+    if(!ws || ws.assetLibrary){ toast('先新建一个项目工作区'); return; }
     const copy=JSON.parse(JSON.stringify(c));
-    if(c.local && c.ref && c.ref.localURL){
+    if(c.packId){
+      try{
+        const blob = await readPackTexture(c);
+        const im = await imageOfBlob(blob);
+        const size = cardTextureFrameSize(c, im.naturalWidth, im.naturalHeight);
+        const ti = makeThumbInfo(im, size.w, size.h);
+        Object.assign(copy, {full:await blobToDataURL(blob), thumb:ti.url, thumbW:ti.w, thumbH:ti.h});
+      }catch(err){ toast('读取本地纹理失败：'+err.message); return; }
+      delete copy.packId;
+      delete copy.__q;
+    }else if(c.local && c.ref && c.ref.localURL){
       try{
         const res=await fetch(c.ref.localURL);
         if(!res.ok) throw new Error('HTTP '+res.status);
@@ -583,16 +793,51 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         copy.ref.localURL=null;
       }catch(err){ toast('读取原版纹理失败：'+err.message); return; }
     }
+    if(!WS.includes(ws)){ toast('目标工作区已不存在'); return; }
     copy.local=false;
     copy.id='a'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
     copy.badge=isTextureAnimation(copy)?'动画':'素材'; copy.meta=(copy.meta||'')+' · 来自素材库';
-    ws.cats[0].cards.unshift(copy);
-    saveData(); refreshList(); renderStatus();
+    const newCat = !ws.cats.length;
+    if(newCat) ws.cats.push({id:uidWs(),name:'默认',open:true,cards:[]});
+    const target = ws.cats[0];
+    target.cards.unshift(copy);
+    if(!saveData()){
+      target.cards.shift();
+      if(newCat) ws.cats.shift();
+      toast('未能保存到工作区，素材仍保留在素材库中');
+      return;
+    }
+    refreshList(); renderStatus();
     toast('已复制到工作区：'+ws.name);
+  }
+  let removingPack = false;
+  function removePack(id){
+    const pack = packs.get(id);
+    if(!pack || removingPack || importing || loadingPacks) return;
+    confirmDialog('移除本地内容包', `从素材库移除「${pack.name}」？原始 JAR / ZIP 和已复制到工作区的卡片不会被删除。`, '移除内容包', async () => {
+      if(removingPack || importing || !packs.has(id)) return;
+      removingPack = true;
+      try{
+        await PWLocalPacks.remove('textures', id);
+        packs.delete(id);
+        archiveCache.delete(id);
+        for(const {card} of pack.rows || []){
+          packCards.delete(card.id);
+          packFavorites.delete(card.id);
+          if(state.selected === card.id) state.selected = null;
+        }
+        try{ localStorage.setItem(PACK_FAV_KEY, JSON.stringify([...packFavorites])); }catch(_){}
+        pluginTexCache.clear();
+        if(state.pack === id) state.pack = '';
+        render(page);
+        toast('已移除本地内容包：' + pack.name);
+      }catch(err){ toast('未能移除本地内容包：' + err.message); }
+      finally{ removingPack = false; }
+    });
   }
   function deleteAsset(id,pane){
     const c=assetById(id); if(!c) return;
-    if(c.local){ toast('原版资产来自本地内容包，不能删除'); return; }
+    if(c.local || c.packId){ toast('这张素材来自内容包'); return; }
     confirmDialog('删除素材','确定从素材库删除「'+c.name+'」？','删除',()=>{
       for(const w of WS){
         if(!w.assetLibrary) continue;
@@ -617,7 +862,14 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
     const want = [...new Set((Array.isArray(paths) ? paths : []).map(x => String(x || '').trim()).filter(Boolean))].slice(0, 400);
     const out = Object.create(null);
     if(!want.length) return out;
-    /* localCards() 返回 { card, cat } 包装，必须取 .card.ref（旧实现直接读 c.ref 导致永远匹配不到） */
+    const packMap = new Map();
+    const wanted = new Set(want);
+    for(const {card} of packCards.values()){
+      const path = card.ref.path;
+      if(!wanted.has(path)) continue;
+      const existing = packMap.get(path);
+      if(!existing || card.ref.addedAt > existing.ref.addedAt) packMap.set(path, card);
+    }
     const localMap = new Map();
     localCards().forEach(entry => {
       const card = entry && entry.card;
@@ -638,28 +890,33 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         out[p] = pluginTexCache.get(p);
         continue;
       }
-      const lc = localMap.get(p);
-      if(lc){
-        if(refresh) pluginTexCache.delete(p);
-        pending.push({ path:p, url:lc.ref.localURL });
-        continue;
-      }
-      const cc = customMap.get(p);
-      if(cc && (cc.full || cc.thumb)) out[p] = cc.full || cc.thumb;
+      const packed = packMap.get(p), legacy = localMap.get(p), custom = customMap.get(p);
+      if(refresh) pluginTexCache.delete(p);
+      if(packed || legacy) pending.push({path:p, packed, legacy, custom});
+      else if(custom) out[p] = custom.full || custom.thumb;
     }
     let next = 0;
     const read = async () => {
       while(next < pending.length){
-        const { path, url } = pending[next++];
-        try{
-          const res = await fetch(url, { cache:refresh ? 'reload' : 'default', signal:AbortSignal.timeout(5000) });
-          if(!res.ok) continue;
-          const blob = await res.blob();
-          if(blob.type !== 'image/png' || !blob.size) continue;
-          const data = await blobToDataURL(blob);
-          pluginTexCache.set(path, data);
+        const {path, packed, legacy, custom} = pending[next++];
+        let data;
+        if(packed){
+          try{ data = await packTextureURL(packed); }catch(_){}
+        }
+        if(!data && legacy){
+          try{
+            const res = await fetch(legacy.ref.localURL, {cache:refresh ? 'reload' : 'default', signal:AbortSignal.timeout(5000)});
+            const blob = res.ok ? await res.blob() : null;
+            if(blob?.type === 'image/png' && blob.size) data = await blobToDataURL(blob);
+          }catch(_){}
+        }
+        if(data){
+          if(!packed && data.length <= 128 * 1024){
+            pluginTexCache.set(path, data);
+            if(pluginTexCache.size > 400) pluginTexCache.delete(pluginTexCache.keys().next().value);
+          }
           out[path] = data;
-        }catch(_){}
+        }else if(custom && (custom.full || custom.thumb)) out[path] = custom.full || custom.thumb;
       }
     };
     await Promise.all(Array.from({ length:Math.min(8, pending.length) }, read));
@@ -668,7 +925,8 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
   async function importPluginTextures(items){
     const list = Array.isArray(items) ? items.slice(0, 800) : [];
     const w = workspace();
-    let added = 0, dup = 0, failed = 0;
+    let dup = 0, failed = 0;
+    const added = new Set();
     for(const item of list){
       if(!item || !item.path || !item.data) continue;
       try{
@@ -712,15 +970,16 @@ let lastFilterFP = '';   /* 筛选条件指纹：变了就把页码打回第 1 �
         if(frames > 1 || mcmeta?.animation) card.texSize = size;
         if(mcmeta) card.mcmeta = mcmeta;
         addCard(w, cls.group || '模组', card);
-        added++;
+        added.add(card);
       }catch(_){ failed++; }
     }
-    if(added > 0){
-      saveData();
-      if(page && page.isConnected) render(page);
+    if(added.size && !saveData()){
+      for(const cat of w.cats) cat.cards = cat.cards.filter(card => !added.has(card));
+      return {added:0, dup, failed:failed + added.size, total:list.length, saved:false};
     }
-    return { added, dup, failed, total:list.length };
+    if(added.size && page?.isConnected) render(page);
+    return {added:added.size, dup, failed, total:list.length, saved:true};
   }
 
-  return {open, mount, init, ensureLocal, localAssets: localCards, ensureWorkspace, allCards, useAsReference, importLoose, importArchive, resolveTextures, importPluginTextures};
+  return {open, mount, init, ensureLocal, localAssets, packPreviewHTML, packTextureURL, ensureWorkspace, allCards, useAsReference, importLoose, importArchive, resolveTextures, importPluginTextures};
 })();

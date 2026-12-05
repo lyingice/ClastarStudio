@@ -1,6 +1,17 @@
 /* 一键换色：Ore UI 风格，深色、直角、2px 硬边 */
 .recolor-pane{display:none;flex-direction:column;min-height:0;overflow:hidden;background:#1a1a1a}
 .recolor-pane.on{display:flex}
+.recolor-pane.rec-float{
+  display:flex!important;
+  position:fixed;right:18px;bottom:18px;z-index:88;
+  width:min(980px,calc(100vw - 36px));height:min(78vh,760px);
+  border:2px solid var(--line);box-shadow:0 20px 60px #000c;
+  resize:both;overflow:auto;
+}
+.recolor-pane.rec-float .rec-head{cursor:move;user-select:none}
+@media (max-width:760px){
+  .recolor-pane.rec-float{right:0;bottom:0;width:100vw;height:76vh;resize:none}
+}
 .recolor-page{display:flex;flex-direction:column;flex:1;min-height:0}
 .rec-head{flex:0 0 46px}
 .rec-head .crumbs span{color:#7d7d7d;font-size:10.5px}
@@ -58,6 +69,7 @@
 .rec-canvas-row figcaption{font-size:10px;color:#9a9a9a;text-align:center;letter-spacing:.7px}
 .rec-canvas-row figure[data-view="after"] figcaption{color:var(--accent2)}
 .rec-canvas-box{
+  position:relative;
   min-height:180px;max-height:360px;display:flex;align-items:center;justify-content:center;
   overflow:hidden;border:2px solid #4b4b4b;background-color:#222;
   background-image:linear-gradient(45deg,#2b2b2b 25%,transparent 25%,transparent 75%,#2b2b2b 75%),
@@ -65,6 +77,18 @@
   background-size:16px 16px;background-position:0 0,8px 8px;
 }
 .rec-canvas-box canvas{display:block;image-rendering:pixelated;max-width:100%;max-height:340px}
+.rec-canvas-box > canvas{cursor:crosshair;touch-action:none}
+.rec-region-overlay{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  pointer-events:none;image-rendering:pixelated;
+  max-width:100%;max-height:340px;
+}
+.rec-region-bar{
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:6px 10px;
+  background:#242424;border-top:1px solid #191919;font-size:10.5px;color:#c9c9c9;
+}
+.rec-region-bar .rec-muted{margin-left:auto;color:#7f7f7f}
+.rec-region-bar .btn{height:22px;font-size:9.5px;padding:0 7px}
 .rec-statline{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;padding:7px 10px;background:#202020;border-top:2px solid #171717;font-size:10.5px;color:#9d9d9d}
 .rec-statline #recStats{color:#c8c8c8}
 .rec-warn-btn{height:21px;font-size:9.5px;padding:0 6px;margin-left:5px;flex:0 0 auto}
@@ -166,7 +190,7 @@
 .rec-empty b{color:#ddd;font-size:13px}
 .rec-empty p{max-width:430px;color:#898989;font-size:11px;line-height:1.7;margin:0}
 .rec-empty .btn{margin-top:7px}
-#recEmpty[hidden],#recMain[hidden],#recClusterRow[hidden],#recToleranceRow[hidden]{display:none!important}
+#recEmpty[hidden],#recMain[hidden],#recClusterRow[hidden],#recToleranceRow[hidden],.rec-recent-wrap[hidden]{display:none!important}
 
 @media (max-width:1050px){
   .rec-grid{grid-template-columns:1fr}

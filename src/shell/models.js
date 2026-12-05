@@ -28,8 +28,8 @@ const PWModels = (() => {
   let dbPromise = null;
   let pendingTarget = null;
   let pendingTexture = null;
-  let state = { query:'', role:'all', sort:'recent', selected:null, angle:0, cam:{yaw:-35,pitch:26,zoom:1} };
-  let bridge = { win:null, origin:BRIDGE_ORIGIN, nonce:'', ready:false, pending:null, ping:null, last:'' };
+  let state = { query:'', role:'all', sort:'recent', selected:null, angle:0, cam:{yaw:-145,pitch:26,zoom:1} };
+  let bridge = { win:null, origin:BRIDGE_ORIGIN, nonce:'', ready:false, pending:null, ping:null, last:'', caps:null, supportsTemp:false, temp:null, tempRequest:null, tempResult:null };
   let previewView = null;
   let mdPreviewDrag = null;
   let mdPreviewRaf = null;
@@ -37,6 +37,7 @@ const PWModels = (() => {
   let createScan = null;
   let createSelected = new Set();
   let createQuery = '';
+  let importingTempCopy = false;
 
   /* ---------------- IndexedDB ---------------- */
   function openDB(){
@@ -72,6 +73,7 @@ const PWModels = (() => {
       tx.objectStore(DB_STORE).put(set);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('保存模型失败'));
+      tx.onabort = () => reject(tx.error || new Error('保存模型事务已中止'));
     });
   }
   async function dbDelete(id){
@@ -95,12 +97,21 @@ const PWModels = (() => {
     sets.sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     loaded = true;
   }
-  async function saveSet(set){
+  async function saveSet(set, { requireCommit = false } = {}){
     set.updatedAt = Date.now();
-    const i = sets.findIndex(x => x.id === set.id);
-    if(i >= 0) sets[i] = set; else sets.push(set);
-    try{ await dbPut(set); storageError = ''; }
-    catch(err){ storageError = err && err.message ? err.message : String(err); }
+    const updateSets = () => {
+      const i = sets.findIndex(x => x.id === set.id);
+      if(i >= 0) sets[i] = set; else sets.push(set);
+    };
+    if(!requireCommit) updateSets();
+    try{ await dbPut(set); }
+    catch(err){
+      storageError = err && err.message ? err.message : String(err);
+      return false;
+    }
+    if(requireCommit) updateSets();
+    storageError = '';
+    return true;
   }
   async function removeSet(id){
     sets = sets.filter(x => x.id !== id);
@@ -163,6 +174,31 @@ const PWModels = (() => {
     return ((part && part.raw && part.raw.textures) || [])
       .map((t, index) => ({ index, name:t.name || 'texture.png', source:t.source || '' }))
       .filter(t => safeImage(t.source));
+  }
+  /* .bbmodel 目前没有可确认的内嵌纹理帧动画字段约定，因此只转发显式 mcmeta；缺失按原尺寸静态。 */
+  function textureMcmetaFor(tex){
+    const meta = parseTextureMcmeta(tex && tex.mcmeta);
+    return meta && Object.keys(meta).length ? meta : {};
+  }
+  async function openPartTextureTemporary(partId, index){
+    const hit = findPart(partId);
+    if(!hit) return;
+    const list = hit.part.raw && hit.part.raw.textures;
+    const tex = Array.isArray(list) ? list[Number(index)] : null;
+    if(!tex || !safeImage(tex.source)){
+      toast('这个纹理没有可用的内嵌图片');
+      return;
+    }
+    if(typeof openTemporaryTexture !== 'function'){
+      toast('临时编辑接口尚未就绪，请稍后重试');
+      return;
+    }
+    const name = String(tex.name || 'texture.png');
+    try{
+      await openTemporaryTexture({ name, url:tex.source, mcmeta:textureMcmetaFor(tex) });
+    }catch(err){
+      toast('打开临时编辑失败：' + (err && err.message ? err.message : err));
+    }
   }
   function textureCount(set){ return (set.parts || []).reduce((n,p) => n + (p.meta && p.meta.textures || 0), 0); }
   function setBytes(set){ return (set.parts || []).reduce((n,p) => n + (p.meta && p.meta.bytes || 0), 0); }
@@ -343,7 +379,7 @@ const PWModels = (() => {
     if(picker) picker.hidden = true;
     showBusy(true, `导入 ${families.length} 个 Create 模型集…`);
     const cache = new Map();
-    let done = 0, fail = 0, lastId = null;
+    let done = 0, fail = 0, lastId = null, saveError = '';
     for(const family of families){
       try{
         const parts = await PWCreateModels.buildParts(family, scan.textureEntries, scan.fileName, cache);
@@ -356,8 +392,12 @@ const PWModels = (() => {
             parts
           };
           const t = firstTextureOfSet(set); if(t) set.thumb = t;
-          await saveSet(set);
-          lastId = set.id;
+          if(await saveSet(set, { requireCommit:true })){
+            lastId = set.id;
+          }else{
+            fail++;
+            saveError ||= storageError || '未知错误';
+          }
         }else{
           fail++;
         }
@@ -372,7 +412,7 @@ const PWModels = (() => {
     showBusy(false);
     if(lastId) state.selected = lastId;
     if(page) render(page);
-    toast(`Create 导入：成功 ${done - fail}，失败 ${fail}`);
+    toast(`Create 导入：成功 ${done - fail}，失败 ${fail}${saveError ? '（IndexedDB 保存失败：' + saveError + '）' : ''}`);
   }
 
   /* ---------------- 渲染 ---------------- */
@@ -404,13 +444,29 @@ const PWModels = (() => {
   }
   function bridgeHTML(){
     const cls = bridge.ready ? ' on' : (bridge.win && !bridge.win.closed ? ' pending' : '');
+    const copy = bridge.tempResult;
     return `<div class="md-bridge${cls}" id="mdBridge">
       <div class="md-bridge-head"><b>Blockbench 桥接</b><span>${esc(bridgeStateText())}</span></div>
-      <p>${bridge.ready ? '已连接。点击部件的「BB 编辑」，改完在 Blockbench 里执行「同步回像素工坊」。' : '首次使用：下载插件并拖入 Blockbench，再点连接。'}</p>
+      <p>${bridge.ready
+        ? (bridge.supportsTemp
+            ? '已连接。「BB 编辑」会回写部件；「临时编辑」使用独立副本，不会覆盖原模型。'
+            : '已连接。当前插件仅支持「BB 编辑」回写。')
+        : '首次使用：下载插件并拖入 Blockbench，再点连接。'}</p>
       <div class="md-bridge-actions">
         <button class="btn sm" data-md-act="connect">${bridge.ready ? '重新连接' : '连接'}</button>
         <button class="btn sm" data-md-act="plugin">下载插件</button>
       </div>
+      ${bridge.ready && !bridge.supportsTemp ? '<p>当前插件不支持临时模型；请点「下载插件」更新 Clastar Bridge 后重新连接。</p>' : ''}
+      ${copy ? `<div class="md-bridge-copy">
+        <b>临时副本待导入</b>
+        <span title="${esc(copy.name)}">${esc(copy.name)}</span>
+        <p>仅本次运行；刷新前请导入或下载。</p>
+        <div class="md-bridge-copy-actions">
+          <button class="btn sm pri" data-md-act="import-temp">导入副本</button>
+          <button class="btn sm" data-md-act="download-temp">下载</button>
+          <button class="btn sm danger" data-md-act="discard-temp">放弃</button>
+        </div>
+      </div>` : ''}
     </div>`;
   }
   function pageHTML(){
@@ -557,6 +613,7 @@ const PWModels = (() => {
       </div>
       <div class="md-actions">
         <button class="btn pri" data-md-act="edit"${parts.length ? '' : ' disabled'}>在 Blockbench 编辑</button>
+        <button class="btn" data-md-act="edit-copy"${parts.length ? '' : ' disabled'} title="在 Blockbench 打开独立副本；不会写回当前模型">临时编辑模型</button>
         <button class="btn" data-md-act="add">添加部件</button>
         <button class="btn sm" data-md-act="export">导出模型集 ZIP</button>
         <button class="btn sm" data-md-act="rename">重命名</button>
@@ -567,6 +624,11 @@ const PWModels = (() => {
         ${parts.length ? parts.map(part => {
           const tex = partTextures(part);
           const texHtml = tex.map(t => `<button class="md-tex" data-tex-index="${t.index}" title="替换纹理：${esc(t.name)}"><img src="${esc(t.source)}" alt="${esc(t.name)}"></button>`).join('');
+          const texTempHtml = tex.length ? `<div class="md-tex-temp-row">
+            ${tex.length > 1 ? `<select data-tex-temp-select aria-label="选择要临时编辑的纹理">${tex.map(t => `<option value="${t.index}">${esc(t.name)}</option>`).join('')}</select>` : ''}
+            <button class="btn sm" data-part-act="temp-tex"${tex.length === 1 ? ` data-tex-temp-index="${tex[0].index}"` : ''} title="在临时编辑器中打开该纹理；不会替换模型内嵌纹理">临时编辑纹理</button>
+          </div>
+          <div class="md-tex-temp-hint">临时编辑不写回模型或替换纹理</div>` : '';
           return `<div class="md-part" data-part="${esc(part.id)}">
             <div class="md-part-head">
               <b title="${esc(part.name)}">${esc(part.name)}</b>
@@ -579,8 +641,10 @@ const PWModels = (() => {
             </div>
             <div class="md-part-textures">${texHtml || '<span class="md-no-tex">没有内嵌纹理</span>'}</div>
             ${tex.length ? '<div class="md-tex-hint">点纹理可单独替换</div>' : ''}
+            ${texTempHtml}
             <div class="md-part-actions">
               <button class="btn sm" data-part-act="edit">BB 编辑</button>
+              <button class="btn sm" data-part-act="edit-copy" title="在 Blockbench 打开独立副本；不会写回当前模型">临时编辑模型</button>
               <button class="btn sm" data-part-act="export">导出 .bbmodel</button>
               <button class="btn sm danger" data-part-act="remove">移除</button>
             </div>
@@ -641,7 +705,7 @@ const PWModels = (() => {
     }, { passive:false });
     detail.addEventListener('click', e => {
       if(e.target.closest('[data-md-preview-reset]')){
-        state.cam = { yaw:-35, pitch:26, zoom:1 };
+        state.cam = { yaw:-145, pitch:26, zoom:1 };
         redrawMdPreview();
       }else if(e.target.closest('[data-md-preview-expand]')){
         const wrap = detail.querySelector('#mdPreviewWrap');
@@ -754,7 +818,7 @@ const PWModels = (() => {
       if(!b) return;
       const partEl = b.closest('[data-part]');
       if(!partEl) return;
-      handlePartAction(b.dataset.partAct, partEl.dataset.part);
+      handlePartAction(b.dataset.partAct, partEl.dataset.part, b);
     });
     q('#mdDetail').addEventListener('input', e => {
       if(e.target.id !== 'mdAngle') return;
@@ -803,6 +867,14 @@ const PWModels = (() => {
       if(page) page.querySelector('#mdFile').click();
     }else if(act === 'edit'){
       if(set && set.parts && set.parts[0]) openInBlockbench(set, set.parts[0]);
+    }else if(act === 'edit-copy'){
+      if(set && set.parts && set.parts[0]) openInBlockbenchCopy(set, set.parts[0]);
+    }else if(act === 'import-temp'){
+      importTemporaryModelCopy();
+    }else if(act === 'download-temp'){
+      downloadTemporaryModelCopy();
+    }else if(act === 'discard-temp'){
+      discardTemporaryModelCopy();
     }else if(act === 'export'){
       if(set) exportSet(set);
     }else if(act === 'rename'){
@@ -822,11 +894,19 @@ const PWModels = (() => {
     }
   }
 
-  function handlePartAction(act, partId){
+  function handlePartAction(act, partId, source){
     const hit = findPart(partId);
     if(!hit) return;
     const { set, part } = hit;
     if(act === 'edit') openInBlockbench(set, part);
+    else if(act === 'edit-copy') openInBlockbenchCopy(set, part);
+    else if(act === 'temp-tex'){
+      const partEl = source && source.closest ? source.closest('[data-part]') : null;
+      const picker = partEl && partEl.querySelector('[data-tex-temp-select]');
+      const index = picker ? parseInt(picker.value, 10)
+        : (source && source.dataset ? parseInt(source.dataset.texTempIndex, 10) : NaN);
+      openPartTextureTemporary(partId, index);
+    }
     else if(act === 'export') exportPart(part);
     else if(act === 'remove'){
       confirmDialog('移除部件', '从「' + set.name + '」移除「' + part.name + '」？', '移除', async () => {
@@ -988,9 +1068,16 @@ const PWModels = (() => {
   }
   function connect(){
     if(bridge.ready && bridge.win && !bridge.win.closed){
-      try{ bridge.win.focus(); }catch(_){}
-      toast('Blockbench 已连接');
-      return;
+      if(bridge.supportsTemp){
+        try{ bridge.win.focus(); }catch(_){}
+        toast('Blockbench 已连接');
+        return;
+      }
+      /* 已连接但插件未声明临时模型能力：允许用户更新插件后强制重握手。 */
+      bridge.ready = false;
+      bridge.caps = null;
+      bridge.supportsTemp = false;
+      refreshBridge();
     }
     if(bridge.win && !bridge.win.closed && bridge.nonce){
       try{ bridge.win.focus(); }catch(_){}
@@ -1001,6 +1088,8 @@ const PWModels = (() => {
     }
     bridge.nonce = makeNonce();
     bridge.ready = false;
+    bridge.caps = null;
+    bridge.supportsTemp = false;
     bridge.origin = BRIDGE_ORIGIN;
     let win = null;
     try{ win = window.open(BRIDGE_URL, 'clastar-bb', 'width=1280,height=820'); }catch(_){}
@@ -1014,6 +1103,10 @@ const PWModels = (() => {
     startPing();
     toast('正在连接 Blockbench；首次使用请先安装桥接插件');
   }
+  function bridgeId(value){ return value == null ? '' : String(value).trim(); }
+  function toastBridgeUpgrade(){
+    toast('当前 Blockbench Bridge 不支持临时模型；请点「下载插件」更新 Clastar Bridge 后重新连接');
+  }
   function openInBlockbench(set, part){
     if(!set || !part) return;
     const item = { setId:set.id, partId:part.id };
@@ -1024,27 +1117,77 @@ const PWModels = (() => {
     }
     sendLoad(item);
   }
+  /* 独立副本：用临时 token 代替 part.id，回传时不会命中 applyBridgeSave 的自动写回。 */
+  function openInBlockbenchCopy(set, part){
+    if(!set || !part) return;
+    if(importingTempCopy){
+      toast('正在导入临时副本，请稍候');
+      return;
+    }
+    if(bridge.tempResult){
+      toast('已有未导入的临时副本；请先导入或放弃。副本仅在本次运行保留');
+      return;
+    }
+    if(bridge.ready && !bridge.supportsTemp){
+      toastBridgeUpgrade();
+      return;
+    }
+    const item = { setId:set.id, partId:part.id, temp:true, token:'tc_' + makeNonce() };
+    if(!bridge.ready || !bridge.win || bridge.win.closed){
+      bridge.pending = item;
+      connect();
+      return;
+    }
+    sendLoad(item);
+  }
   function sendLoad(item){
+    if(item.temp && bridge.tempResult){
+      if(bridge.pending === item) bridge.pending = null;
+      toast('已有未导入的临时副本；请先导入或放弃。副本仅在本次运行保留');
+      return;
+    }
+    if(item.temp && !bridge.supportsTemp){
+      if(bridge.pending === item) bridge.pending = null;
+      toastBridgeUpgrade();
+      return;
+    }
     const hit = findPart(item.partId);
     if(!hit || !bridge.win){
       bridge.pending = item;
       return;
     }
     const { set, part } = hit;
+    const temp = item.temp === true;
+    const id = temp ? item.token : part.id;
     try{
       bridge.win.postMessage({
         __clastar:1, type:'clastar:load', nonce:bridge.nonce,
-        id:part.id, name:set.name + ' / ' + part.name, project:part.raw
+        id, name:set.name + ' / ' + part.name + (temp ? '（临时副本）' : ''), project:part.raw
       }, targetOrigin());
-      bridge.pending = item;
-      toast('已发送到 Blockbench：' + part.name);
+      if(temp){
+        bridge.pending = null;
+        const session = {
+          token:id, setId:set.id, partId:part.id, setName:set.name, partName:part.name,
+          role:part.role, axis:part.axis || 'y', at:Date.now()
+        };
+        if(bridge.temp) bridge.tempRequest = session;
+        else { bridge.temp = session; bridge.tempRequest = null; }
+        toast('已在 Blockbench 打开临时副本：' + part.name + '（原模型不会被覆盖）');
+      }else{
+        bridge.pending = item;
+        /* 不清空 temp：若这次普通加载被用户取消/失败，原临时窗口仍可回传。 */
+        toast('已发送到 Blockbench：' + part.name);
+      }
     }catch(err){
       toast('发送到 Blockbench 失败：' + (err.message || err));
     }
   }
   async function applyBridgeSave(d){
-    let item = bridge.pending;
-    if(!item || (d.id && item.partId !== d.id)) item = d.id ? findPart(d.id) : null;
+    const saveId = bridgeId(d.id);
+    if(!saveId){ toast('Blockbench 回传缺少工程 ID，已拒绝保存'); return; }
+    if(saveId.startsWith('tc_')){ toast('临时副本不能写回模型库，已拒绝保存'); return; }
+    let item = bridge.pending && bridge.pending.temp !== true ? bridge.pending : null;
+    if(!item || String(item.partId) !== saveId) item = findPart(saveId);
     if(!item){
       toast('收到 Blockbench 工程，但找不到对应部件');
       return;
@@ -1068,13 +1211,102 @@ const PWModels = (() => {
     if(page) render(page);
     toast('已从 Blockbench 同步：' + part.name);
   }
+  function applyBridgeTempCopy(d, session){
+    const temp = session || bridge.temp;
+    if(!temp){ toast('收到临时副本，但临时编辑会话已失效'); return; }
+    const saveId = bridgeId(d.id);
+    if(!saveId || saveId !== temp.token){ toast('临时副本 ID 不匹配，未导入'); return; }
+    if(bridge.tempResult){
+      toast('已有未导入的临时副本；本次回传未覆盖。请先导入或放弃');
+      return;
+    }
+    let raw = d.project;
+    if(typeof raw === 'string'){
+      try{ raw = JSON.parse(raw); }
+      catch(_){ toast('临时副本不是有效 JSON，未导入'); return; }
+    }
+    if(!raw || typeof raw !== 'object'){ toast('临时副本为空，未导入'); return; }
+    bridge.temp = null;
+    bridge.tempRequest = null;
+    bridge.tempResult = {
+      token:temp.token,
+      raw,
+      name:String(d.name || temp.partName || '模型副本').slice(0, 120),
+      thumbnail:safeImage(d.thumbnail) ? d.thumbnail : null,
+      role:temp.role, axis:temp.axis || 'y',
+      sourceSet:temp.setName, sourcePart:temp.partName,
+      at:Date.now()
+    };
+    if(page){ render(page); refreshBridge(); }
+    toast('临时副本已回传（仅本次运行，刷新前请导入或下载）');
+    const copy = bridge.tempResult;
+    confirmDialog('临时编辑副本已回传',
+      '「' + temp.setName + ' / ' + temp.partName + '」的原模型没有被修改。副本只保存在本次运行内存中，刷新页面会丢失；请先下载或导入。取消后可稍后在左侧桥接面板继续。',
+      '导入副本', () => importTemporaryModelCopy(copy));
+  }
+  async function importTemporaryModelCopy(expected){
+    if(importingTempCopy){ toast('正在导入临时副本，请稍候'); return; }
+    const copy = expected || bridge.tempResult;
+    if(!copy){ toast('没有待导入的临时副本'); return; }
+    if(copy !== bridge.tempResult){ toast('临时副本已变化，请重新选择'); return; }
+    importingTempCopy = true;
+    try{
+      const name = copy.name || '模型副本';
+      const raw = copy.raw;
+      const part = {
+        id:uid('p'), name, role:copy.role || guessRole(name), axis:copy.axis || 'y',
+        raw, meta:modelMeta(raw, JSON.stringify(raw).length),
+        createdAt:Date.now(), updatedAt:Date.now(), source:'Blockbench 临时副本'
+      };
+      const set = {
+        id:uid('s'), name:name + '（副本）', createdAt:Date.now(), updatedAt:Date.now(),
+        thumb:copy.thumbnail || firstTexture(raw),
+        source:'临时副本 · ' + [copy.sourceSet, copy.sourcePart].filter(Boolean).join(' / '),
+        parts:[part]
+      };
+      if(!await saveSet(set, { requireCommit:true })){
+        toast('导入临时副本失败：' + (storageError || 'IndexedDB 保存失败'));
+        return;
+      }
+      if(bridge.tempResult === copy) bridge.tempResult = null;
+      state.selected = set.id;
+      if(page){ render(page); refreshBridge(); }
+      toast('已导入临时副本：' + set.name);
+    }finally{
+      importingTempCopy = false;
+    }
+  }
+  function downloadTemporaryModelCopy(){
+    const copy = bridge.tempResult;
+    if(!copy){ toast('没有待下载的临时副本'); return; }
+    const blob = new Blob([JSON.stringify(copy.raw, null, 2)], { type:'application/json' });
+    PWArchive.download(blob, safeName(copy.name || 'model', 'model') + '-临时副本.bbmodel');
+    toast('已下载临时副本 .bbmodel（仅本次运行）');
+  }
+  function discardTemporaryModelCopy(){
+    if(importingTempCopy){ toast('正在导入临时副本，请稍候'); return; }
+    const copy = bridge.tempResult;
+    if(!copy) return;
+    confirmDialog('放弃临时副本', '临时副本尚未导入模型库，且只保存在本次运行内存中。放弃后需要重新从 Blockbench 同步。', '放弃', () => {
+      if(importingTempCopy){ toast('正在导入临时副本，未放弃'); return; }
+      if(bridge.tempResult !== copy){ toast('临时副本已变化，未放弃'); return; }
+      bridge.tempResult = null;
+      if(page){ render(page); refreshBridge(); }
+      toast('已放弃临时副本');
+    });
+  }
   function onMessage(event){
     const d = event.data;
     if(!d || typeof d !== 'object' || d.__clastar !== 1) return;
     if(d.nonce !== bridge.nonce) return;
     if(d.type === 'bb:ready'){
       if(bridge.win && event.source !== bridge.win) return;
-      if(bridge.ready) return;
+      bridge.caps = d.capabilities && typeof d.capabilities === 'object' ? d.capabilities : null;
+      bridge.supportsTemp = !!(bridge.caps && bridge.caps.projectBinding === true && bridge.caps.temporaryProject === true);
+      if(bridge.ready){
+        refreshBridge();
+        return;
+      }
       bridge.win = bridge.win || event.source;
       bridge.origin = event.origin || bridge.origin;
       bridge.ready = true;
@@ -1085,12 +1317,50 @@ const PWModels = (() => {
       if(bridge.pending){
         const item = bridge.pending;
         bridge.pending = null;
-        sendLoad(item);
+        if(item.temp && !bridge.supportsTemp){
+          toastBridgeUpgrade();
+          refreshBridge();
+        }else{
+          sendLoad(item);
+        }
       }
+      return;
+    }
+    if(d.type === 'bb:loaded'){
+      if(bridge.win && event.source !== bridge.win) return;
+      const loadedId = bridgeId(d.id);
+      if(!loadedId){
+        bridge.temp = null;
+        return;
+      }
+      if(bridge.temp && loadedId === bridge.temp.token){
+        return;
+      }
+      if(bridge.tempRequest && loadedId === bridge.tempRequest.token){
+        bridge.temp = bridge.tempRequest;
+        bridge.tempRequest = null;
+        return;
+      }
+      /* 另一个普通工程已载入；临时会话不再对应当前工程，但保留未确认的临时请求。 */
+      bridge.temp = null;
       return;
     }
     if(d.type === 'bb:save'){
       if(bridge.win && event.source !== bridge.win) return;
+      const saveId = bridgeId(d.id);
+      if(!saveId){ toast('Blockbench 回传缺少工程 ID，已拒绝保存'); return; }
+      if(saveId.startsWith('tc_')){
+        const temp = (bridge.temp && bridge.temp.token === saveId) ? bridge.temp
+          : (bridge.tempRequest && bridge.tempRequest.token === saveId) ? bridge.tempRequest : null;
+        if(!temp){
+          toast(bridge.tempResult
+            ? '临时副本已回传；请先导入或放弃'
+            : '临时副本会话已结束，未保存；请重新打开临时编辑');
+          return;
+        }
+        applyBridgeTempCopy(d, temp);
+        return;
+      }
       applyBridgeSave(d);
       return;
     }

@@ -1,5 +1,5 @@
 /* 像素工坊 PWA：离线缓存。发布新版本时把 CACHE 的版本号一起改掉。 */
-const CACHE = 'pixel-workshop-v1.1.3';
+const CACHE = 'pixel-workshop-v1.1.4';
 const ASSETS = [
   './src/vendor/three.min.js',
   './src/shell/structure-nbt.js',
@@ -22,6 +22,8 @@ const ASSETS = [
   './src/embedded/ctex.js',
   './src/embedded/entity.js',
   './src/shell/archive.js',
+  './src/shell/pack-convert.js',
+  './src/shell/local-packs.js',
   './src/shell/core.js',
   './src/shell/library.js',
   './src/shell/importer.js',
@@ -36,6 +38,7 @@ const ASSETS = [
   './src/shell/models.js',
   './src/shell/updates.js',
   './src/shell/variants.js',
+  './src/shell/recent-colors.js',
   './src/shell/editors.js',
   './src/shell/color-picker.js',
   './src/shell/recolor.js',
@@ -52,6 +55,10 @@ const ASSETS = [
   './src/shell/tutorial.js',
   './src/shell/tutorial-render.js',
   './src/shell/sidebar.js',
+  './styles/mod-workspace.css',
+  './src/shell/mod-workspace-fs.js',
+  './src/shell/mod-workspace-ui.js',
+  './src/shell/mod-workspace.js',
   './src/shell/init.js',
   './plugin.json',
   './plugins/catalog.json',

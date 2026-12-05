@@ -3,6 +3,66 @@ function currentWS(){ return WS.find(w => w.id === S.wsId) || null; }
 function cats(){ const w = currentWS(); return w ? w.cats : []; }
 
 function findCat(id){ return cats().find(c => c.id === id) || null; }
+function createSlotKey(slot){
+  return String((slot && (slot.packPath || slot.id || slot.label)) || '');
+}
+function findCreateSlot(card, key){
+  const slots = card && card.create && Array.isArray(card.create.slots) ? card.create.slots : null;
+  if(!slots || !key) return null;
+  return slots.find(slot => {
+    const k = createSlotKey(slot);
+    return k === key || slot.id === key || slot.packPath === key || slot.label === key;
+  }) || null;
+}
+function updateCreateCardTexture(cardId, slotKey, data, mcmeta){
+  if(!cardId || !slotKey || typeof data !== 'string') return null;
+  const hit = (typeof findCardAnywhere === 'function')
+    ? findCardAnywhere(cardId)
+    : (findCard(cardId) || null);
+  if(!hit || !hit.card) return null;
+  const slot = findCreateSlot(hit.card, slotKey);
+  if(!slot) return null;
+  slot.data = data;
+  if(mcmeta !== undefined) slot.mcmeta = mcmeta || null;
+  saveData();
+  return { card:hit.card, slot, hit };
+}
+
+/* 导入时的原始材质：只记录用户第一次进入画布编辑的那个槽位，
+   避免给每张卡都复制一份大数据；方块编辑器保存时会整体替换 block 字段，
+   所以原图放在卡片顶层而不是 block 里面。 */
+function rememberBlockOriginal(card, slot, data, meta, size){
+  if(!card || !slot || typeof data !== 'string' || !data) return false;
+  const box = card.blockOriginals || (card.blockOriginals = {});
+  if(box[slot]) return false;
+  box[slot] = {
+    data,
+    meta: meta || null,
+    w: size && Number(size.w) || null,
+    h: size && Number(size.h) || null
+  };
+  if(typeof saveSoon === 'function') saveSoon();
+  return true;
+}
+function blockOriginalOf(card, slot){
+  return card && card.blockOriginals && card.blockOriginals[slot] || null;
+}
+function rememberCreateOriginal(card, slotKey, data, mcmeta, size){
+  if(!card || !slotKey || typeof data !== 'string' || !data) return false;
+  const box = card.createOriginals || (card.createOriginals = {});
+  if(box[slotKey]) return false;
+  box[slotKey] = {
+    data,
+    mcmeta: mcmeta || null,
+    w: size && Number(size.w) || null,
+    h: size && Number(size.h) || null
+  };
+  if(typeof saveSoon === 'function') saveSoon();
+  return true;
+}
+function createOriginalOf(card, slotKey){
+  return card && card.createOriginals && card.createOriginals[slotKey] || null;
+}
 function findCard(id){
   for(const cat of cats()){
     const i = cat.cards.findIndex(c => c.id === id);
@@ -26,6 +86,125 @@ function currentFolder(){
 }
 function catOpen(cat){ return S.query.trim() ? true : cat.open !== false; }
 function cardCount(w){ return w.cats.reduce((n, c) => n + c.cards.length, 0); }
+
+/* ---------------- 卡片移动：拖拽 / 移动到文件夹 ---------------- */
+/* 目标：{ cat, folder|null, before|null }；before 为 null 时追加到末尾 */
+function moveTargetList(target){
+  if(!target || !target.cat) return null;
+  return target.folder ? (Array.isArray(target.folder.cards) ? target.folder.cards : null) : target.cat.cards;
+}
+function workspaceFolders(){
+  const out = [];
+  cats().forEach(cat => {
+    (cat.cards || []).forEach(card => {
+      if(card && card.type === 'folder' && Array.isArray(card.cards)) out.push({ cat, folder:card });
+    });
+  });
+  return out;
+}
+function resolveMoveIds(ids){
+  const seen = new Set();
+  return (ids || []).filter(id => {
+    if(!id || seen.has(id)) return false;
+    seen.add(id);
+    return !!findCard(id);
+  });
+}
+function moveCardsTo(ids, target){
+  const list = moveTargetList(target);
+  if(!list) return false;
+  const unique = resolveMoveIds(ids);
+  const hits = unique.map(id => findCard(id)).filter(Boolean);
+  if(!hits.length) return false;
+  if(target.folder){
+    for(const hit of hits){
+      if(hit.card.type === 'folder'){ toast('文件夹不能放进文件夹'); return false; }
+      if(hit.card.id === target.folder.id){ toast('不能把文件夹移入自身'); return false; }
+    }
+  }
+  if(target.before && !target.cat.cards.includes(target.before) && !(target.folder && target.folder.cards.includes(target.before))) target.before = null;
+  const cards = hits.map(hit => hit.card);
+  const moving = new Set(cards);
+  const affected = new Set(hits.map(hit => hit.list));
+  affected.forEach(arr => {
+    for(let i = arr.length - 1; i >= 0; i--){ if(moving.has(arr[i])) arr.splice(i, 1); }
+  });
+  let at = list.length;
+  if(target.before){
+    const idx = list.indexOf(target.before);
+    if(idx >= 0) at = idx;
+  }
+  list.splice(at, 0, ...cards);
+  saveData();
+  refreshList();
+  renderWorkspaces();
+  const where = target.folder ? '文件夹「' + target.folder.name + '」' : '「' + target.cat.name + '」';
+  toast(cards.length > 1 ? `已移动 ${cards.length} 项到${where}` : `已移动到${where}`);
+  return true;
+}
+function openMoveDialog(ids, onDone){
+  ids = resolveMoveIds(ids);
+  if(!ids.length) return;
+  const cards = ids.map(id => findCard(id).card);
+  const hasFolder = cards.some(c => c.type === 'folder');
+  const folders = workspaceFolders().filter(entry => !ids.includes(entry.folder.id));
+  const catRows = cats().map(cat => {
+    const label = hasFolder ? '移到大类别根目录' : '放到大类别根目录';
+    return '<div class="opt mv-opt" data-mv-cat="' + esc(cat.id) + '">' +
+      '<div class="oi">' + iconSVG('folder', 16) + '</div>' +
+      '<div class="ot"><b>' + esc(cat.name) + '</b><span>' + label + ' · ' + cat.cards.length + ' 项</span></div></div>';
+  }).join('');
+  const folderRows = hasFolder ? '' : folders.map(entry =>
+    '<div class="opt mv-opt" data-mv-cat="' + esc(entry.cat.id) + '" data-mv-folder="' + esc(entry.folder.id) + '">' +
+    '<div class="oi">' + iconSVG('folder', 16) + '</div>' +
+    '<div class="ot"><b>' + esc(entry.folder.name) + '</b><span>' + esc(entry.cat.name) + ' · ' + (entry.folder.cards || []).length + ' 项</span></div></div>'
+  ).join('');
+  $('#dlgTitle').innerHTML = iconSVG('folder', 14) + ' 移动到';
+  $('#dlgBody').innerHTML =
+    '<div class="hintline" style="text-align:left;margin:0 0 8px;font-size:11.5px">' +
+      (cards.length > 1 ? '已选 ' + cards.length + ' 项。' : '') +
+      '选择目标文件夹或大类别。列表里没有合适的文件夹时可以新建一个。' +
+    '</div>' +
+    (folderRows ? '<div class="mv-sec">文件夹</div>' + folderRows : '<div class="hintline" style="text-align:left;font-size:11.5px;margin:0 0 6px">还没有文件夹，可以在下方新建。</div>') +
+    '<div class="mv-sec">大类别</div>' + catRows +
+    (hasFolder ? '<div class="hintline" style="text-align:left;font-size:11.5px;margin:6px 0 0">文件夹不能再嵌套文件夹，只能移动到大类别根目录。</div>' : '') +
+    (hasFolder ? '' : '<button type="button" class="btn sm" id="mvNewFolder" style="width:100%;justify-content:center;margin-top:10px">＋ 新建文件夹并移动</button>');
+  dlgOkFn = () => closeDialog();
+  $('#dlgOk').textContent = '关闭';
+  $('#dlgCancel').style.display = 'none';
+  $('#modal').classList.add('on');
+  paintIcons($('#modal'));
+  const body = $('#dlgBody');
+  body.onclick = e => {
+    const row = e.target.closest('[data-mv-cat]');
+    if(row){
+      const cat = findCat(row.dataset.mvCat);
+      if(!cat) return;
+      const folderId = row.dataset.mvFolder || null;
+      const folder = folderId ? cat.cards.find(c => c.id === folderId && c.type === 'folder') : null;
+      if(folderId && !folder) return;
+      if(moveCardsTo(ids, { cat, folder, before:null })){
+        closeDialog();
+        if(typeof onDone === 'function') onDone();
+      }
+      return;
+    }
+    if(e.target.closest('#mvNewFolder')){
+      const first = findCard(ids[0]);
+      const cat = first ? first.cat : cats()[0];
+      if(!cat){ toast('先新建一个大类别'); return; }
+      askName('新建文件夹', '新文件夹 ' + ((cat.cards || []).filter(c => c.type === 'folder').length + 1), name => {
+        const folder = { id:'f' + Date.now().toString(36), name, meta:'文件夹 · 0 项', badge:'文件夹', type:'folder', cards:[] };
+        cat.cards.unshift(folder);
+        if(moveCardsTo(ids, { cat, folder, before:null })){
+          closeDialog();
+          if(typeof onDone === 'function') onDone();
+        }
+      });
+    }
+  };
+}
+
 
 function sortCards(arr){
   if(S.sort === 'name') arr.sort((a,b) => a.name.localeCompare(b.name, 'zh'));
@@ -146,10 +325,16 @@ function deleteWorkspace(w){
 }
 
 /* ---------- 渲染 ---------- */
+function modHomeSlotHTML(){
+  return (typeof PWModWorkspace !== 'undefined' && typeof PWModWorkspace.mountHome === 'function')
+    ? '<div class="mod-home-slot" id="modHome"></div>'
+    : '';
+}
 function homeHTML(){
+  const modHome = modHomeSlotHTML();
   const ws = currentWS();
   if(!ws){
-    return `<div class="welcome">
+    return `${modHome}<div class="welcome">
       <div class="wel-ico">${iconSVG('grid', 44)}</div>
       <h2>还没有工作区</h2>
       <p>工作区相当于一个项目 / 一个模组。建一个，然后在里面按大类别收纳贴图与动画。</p>
@@ -181,6 +366,7 @@ function homeHTML(){
       <button class="btn sm" id="msDone">完成</button>
     </div>` : ''}
     <div class="scroll">
+      ${modHome}
       <div class="sect">
         ${currentFolder() ? '' : `<div class="cq-head">
           <h3>大类别<span class="count" id="totalCount">${cats().length}</span>
@@ -338,7 +524,7 @@ function cardHTML(c){
     const isArmor = !!c.armor;
     const img = c.thumb ? `<img src="${c.thumb}" alt="" draggable="false">` : '';
     const empty = c.thumb ? '' : `<span class="thumb-empty-ico">${iconSVG(isArmor ? 'entity' : 'box',40)}</span>`;
-    return `<div class="card ${S.sel===c.id?'sel':''} ${picked ? 'picked' : ''} ${S.selectMode ? 'selecting' : ''}" data-card="${c.id}" data-type="${isArmor ? 'armor' : (c.create ? 'create' : 'block')}">
+    return `<div class="card ${S.sel===c.id?'sel':''} ${picked ? 'picked' : ''} ${S.selectMode ? 'selecting' : ''}" data-card="${c.id}" draggable="${S.selectMode ? 'false' : 'true'}" data-type="${isArmor ? 'armor' : (c.create ? 'create' : 'block')}">
       <div class="thumb block-thumb">${img}${empty}${badge}${pickbox}</div>
       <div class="cname">${esc(c.name)}</div>
       <div class="cmeta">${esc(c.meta || '')}</div>
@@ -356,7 +542,7 @@ function cardHTML(c){
   } else {
     thumb = `<div class="thumb empty-thumb">${badge}${pickbox}</div>`;
   }
-  return `<div class="card ${S.sel===c.id?'sel':''} ${picked ? 'picked' : ''} ${S.selectMode ? 'selecting' : ''}" data-card="${c.id}" data-type="${c.type||'item'}">
+  return `<div class="card ${S.sel===c.id?'sel':''} ${picked ? 'picked' : ''} ${S.selectMode ? 'selecting' : ''}" data-card="${c.id}" draggable="${S.selectMode ? 'false' : 'true'}" data-type="${c.type||'item'}">
     ${thumb}
     <div class="cname">${esc(c.name)}</div>
     <div class="cmeta">${esc(c.meta || '')}</div>
@@ -383,8 +569,57 @@ function refreshList(){
   saveSoon();
 }
 
+let cardDragIds = [];
+let cardDropEl = null;
+function clearCardDrop(){
+  if(cardDropEl){
+    cardDropEl.classList.remove('drop-into', 'drop-before');
+    cardDropEl = null;
+  }
+}
+function cardDropTarget(el){
+  if(!el || !el.closest) return null;
+  const cardEl = el.closest('[data-card]');
+  if(cardEl){
+    const hit = findCard(cardEl.dataset.card);
+    if(!hit) return null;
+    if(hit.card.type === 'folder'){
+      if(cardDragIds.includes(hit.card.id)) return null;
+      return { cat:hit.cat, folder:hit.card, before:null, el:cardEl, into:true };
+    }
+    return { cat:hit.cat, folder:hit.folder || null, before:hit.card, el:cardEl, into:false };
+  }
+  const back = el.closest('#folderBack, #crumbRoot');
+  if(back && currentFolder()){
+    const cur = currentFolder();
+    return { cat:cur.cat, folder:null, before:null, el:back, into:true };
+  }
+  const cur = currentFolder();
+  if(cur && el.closest('#catList')) return { cat:cur.cat, folder:cur.folder, before:null, el:el.closest('.cat'), into:true };
+  const catEl = el.closest('.cat');
+  if(catEl){
+    const cat = findCat(catEl.dataset.cat);
+    if(cat) return { cat, folder:null, before:null, el:catEl, into:true };
+  }
+  return null;
+}
+function cardDropValid(target){
+  if(!target) return false;
+  if(!target.folder) return true;
+  /* 文件夹只有一层：在文件夹视图里只允许拖回当前文件夹，不接受拖进另一个文件夹 */
+  const cur = currentFolder();
+  if(cur && target.folder.id !== cur.folder.id) return false;
+  return !cardDragIds.some(id => {
+    const hit = findCard(id);
+    return hit && (hit.card.type === 'folder' || hit.card.id === target.folder.id);
+  });
+}
+
 function bindHome(){
-  const back = $('#folderBack'); if(back) back.onclick = () => { S.folder = null; renderContent(); };
+  const modHome = $('#modHome');
+  if(modHome && typeof PWModWorkspace !== 'undefined' && typeof PWModWorkspace.mountHome === 'function'){
+    PWModWorkspace.mountHome(modHome);
+  }
   const crumb = $('#crumbRoot'); if(crumb) crumb.onclick = () => { S.folder = null; renderContent(); };
   if($('#catAdd')) $('#catAdd').onclick = () => newCategory();
   if($('#catAddBig')) $('#catAddBig').onclick = () => newCategory();
@@ -449,6 +684,12 @@ function bindHome(){
         longPressAt = 0;
         return;
       }
+      /* 文件夹返回按钮会在 refreshList 时重建，必须走事件委托 */
+      if(e.target.closest('#folderBack')){
+        S.folder = null;
+        renderContent();
+        return;
+      }
       const tgl = e.target.closest('[data-cat-toggle]');
       if(tgl){
         const cat = findCat(tgl.dataset.catToggle);
@@ -493,6 +734,56 @@ function bindHome(){
       }
       const head = e.target.closest('.cat-head');
       if(head){ e.preventDefault(); openCtxCat(e.clientX, e.clientY, head.closest('.cat').dataset.cat); }
+    });
+
+    /* 卡片拖拽：放到文件夹卡片上移入文件夹；放到卡片上插入到它前面；放到分类上移到分类根 */
+    list.addEventListener('dragstart', e => {
+      if(S.selectMode){ e.preventDefault(); return; }
+      const cardEl = e.target.closest('[data-card]');
+      if(!cardEl || !list.contains(cardEl)) return;
+      const id = cardEl.dataset.card;
+      let ids = (S.picked && S.picked.has(id) && S.picked.size > 1) ? [...S.picked] : [id];
+      cardDragIds = resolveMoveIds(ids);
+      if(!cardDragIds.length){ e.preventDefault(); return; }
+      try{
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', cardDragIds.join('\n'));
+      }catch(_){}
+      $$('#catList .card[data-card]').forEach(el => {
+        if(cardDragIds.includes(el.dataset.card)) el.classList.add('dragging');
+      });
+    });
+    list.addEventListener('dragover', e => {
+      if(!cardDragIds.length) return;
+      const target = cardDropTarget(e.target);
+      if(!cardDropValid(target)){ clearCardDrop(); return; }
+      e.preventDefault();
+      try{ e.dataTransfer.dropEffect = 'move'; }catch(_){}
+      if(cardDropEl !== target.el){
+        clearCardDrop();
+        cardDropEl = target.el;
+        cardDropEl.classList.add(target.into ? 'drop-into' : 'drop-before');
+      }
+    });
+    list.addEventListener('dragleave', e => {
+      if(!list.contains(e.relatedTarget)) clearCardDrop();
+    });
+    list.addEventListener('drop', e => {
+      if(!cardDragIds.length) return;
+      const target = cardDropTarget(e.target);
+      if(!cardDropValid(target)){ clearCardDrop(); return; }
+      e.preventDefault();
+      e.stopPropagation();
+      const ids = cardDragIds.slice();
+      cardDragIds = [];
+      clearCardDrop();
+      $$('#catList .card.dragging').forEach(el => el.classList.remove('dragging'));
+      moveCardsTo(ids, target);
+    });
+    list.addEventListener('dragend', () => {
+      cardDragIds = [];
+      clearCardDrop();
+      $$('#catList .card.dragging').forEach(el => el.classList.remove('dragging'));
     });
   }
 
@@ -553,17 +844,16 @@ function openCtx(x, y, id){
   const hit = findCard(id); if(!hit) return;
   const c = hit.card;
   const ctx = $('#ctx');
-  const canRecolor = (typeof PWExtensions === 'undefined' || PWExtensions.isEnabled('recolor'))
-    && typeof recolorCardHasAssets === 'function' && recolorCardHasAssets(c);
   const canVariant = (typeof PWExtensions === 'undefined' || PWExtensions.isEnabled('variant-lab'))
     && typeof recolorCardHasAssets === 'function' && recolorCardHasAssets(c);
+  const moveIds = (S.picked && S.picked.has(id) && S.picked.size > 1) ? [...S.picked] : [id];
   ctx.innerHTML =
     '<button data-act="open">' + iconSVG('tex',13) + '打开</button>' +
-    (canRecolor ? '<button data-act="recolor">' + iconSVG('brush',13) + '一键换色</button>' : '') +
     (canVariant ? '<button data-act="variant">' + iconSVG('shape',13) + '变种工坊</button>' : '') +
     (c.type !== 'folder' && typeof PWBridge !== 'undefined'
       ? '<button data-act="dsh-ref">' + iconSVG('ai',13) + '复制 DSH 引用</button>'
       : '') +
+    '<button data-act="move">' + iconSVG('folder',13) + (c.type === 'folder' ? '移动到分类…' : '移动到文件夹…') + '</button>' +
     '<button data-act="pick">' + iconSVG('select',13) + '加入多选</button>' +
     '<button data-act="ren">' + iconSVG('brush',13) + '重命名</button>' +
     '<button data-act="dup">' + iconSVG('plus',13) + '复制一份</button>' +
@@ -576,8 +866,8 @@ function openCtx(x, y, id){
     ctx.classList.remove('on');
     if(act === 'open') openCard(id);
     if(act === 'dsh-ref' && typeof PWBridge !== 'undefined') PWBridge.copyRef(c.id);
-    if(act === 'recolor') openRecolorTool(c.id);
     if(act === 'variant') openVariantLab(c.id);
+    if(act === 'move') openMoveDialog(moveIds);
     if(act === 'pick'){
       if(!S.selectMode) setSelectMode(true);
       if(!S.picked.has(c.id)) togglePick(c.id);
@@ -751,24 +1041,77 @@ function createCardFromImageElement(fileName, img, opts){
   return card;
 }
 
-function openTempImageEditor(fileName, img, opts){
-  const card = buildCardFromImageElement(fileName, img, opts || {});
-  card.id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2,5);
+function temporaryImageData(value){
+  return typeof value === 'string' && /^data:image\/(?:png|jpe?g|webp|gif|bmp|x-ms-bmp);base64,/i.test(value);
+}
+function openTemporaryCard(kind, card){
+  let id;
+  do{ id = 't' + uidWs().slice(1); }
+  while(findCardAnywhere(id) || S.tabs.some(t => t.payload?.id === id));
+  card.id = id;
   card._temp = true;
-  card.meta = texturePreviewLabel(card.texSize) + ' · 临时';
-  newTab(textureTabKind(card), '临时 · ' + card.name, card);
-  toast('临时编辑：不会加入仓库；点「保存回仓库」才会创建卡片');
+  const tab = newTab(kind, '临时 · ' + card.name, card);
+  toast('临时副本 · 保存为新卡片前不会入库');
+  return tab;
+}
+
+function checkTemporaryTextureSize(w, h, size){
+  if(!w || !h || size.w > 2048 || size.h > 2048 || size.frames > 64 || w > 16384 || h > 16384 || w * h > 16777216){
+    throw new Error('画布不支持此原图：每帧最大 2048×2048，最多 64 帧，总像素上限为 16 Mi');
+  }
+}
+
+async function readTemporaryTexture({name, url, mcmeta, texSize, anim, stillCurrent}){
+  if(!url) throw new Error('这项素材没有可用的原图');
+  const maxBytes = 72 * 1024 * 1024;
+  if(!temporaryImageData(url)){
+    const source = new URL(url, location.href);
+    if(!/^https?:$/.test(source.protocol) || source.origin !== location.origin){
+      throw new Error('只能打开本地纹理或已内嵌的图片');
+    }
+    const response = await fetch(source, {redirect:'error'});
+    if(!response.ok) throw new Error('读取原图失败（HTTP ' + response.status + '）');
+    const blob = await response.blob();
+    if(blob.size > maxBytes) throw new Error('原图文件过大');
+    url = await PWArchive.blobToDataURL(blob);
+  }
+  if(!temporaryImageData(url)) throw new Error('不支持的图片格式');
+  if(url.length > Math.ceil(maxBytes * 4 / 3) + 64) throw new Error('原图文件过大');
+  if(stillCurrent && !stillCurrent()) return null;
+  const image = new Image();
+  image.src = url;
+  try{ await image.decode(); }catch(_){ throw new Error('原图读取失败'); }
+  if(stillCurrent && !stillCurrent()) return null;
+  const {naturalWidth:w, naturalHeight:h} = image;
+  const meta = parseTextureMcmeta(mcmeta);
+  const size = cardTextureFrameSize({texSize, anim:anim ?? (!meta && w <= 256), mcmeta:meta}, w, h);
+  checkTemporaryTextureSize(w, h, size);
+  const thumb = makeThumbInfo(image, size.w, size.h);
+  const card = {
+    name:String(name || '纹理').trim().replace(/\.(?:png|jpe?g|webp|gif|bmp)$/i, '').slice(0, 100) || '纹理',
+    full:url, thumb:thumb.url, thumbW:thumb.w, thumbH:thumb.h, texSize:size,
+    anim:size.frames > 1 || !!meta?.animation, mcmeta:meta && structuredClone(meta),
+    badge:size.frames > 1 || meta?.animation ? '动画' : '纹理',
+    meta:texturePreviewLabel(size) + ' · 临时'
+  };
   return card;
+}
+
+async function openTemporaryTexture(options){
+  const card = await readTemporaryTexture(options);
+  if(!card || (options.stillCurrent && !options.stillCurrent())) return null;
+  return openTemporaryCard(textureTabKind(card), card);
 }
 
 function handleEditorLoadImageAction(d){
   if(!d || !d.dataURL) return;
+  if(d.action === 'temp'){
+    openTemporaryTexture({name:d.name, url:d.dataURL, mcmeta:d.mcmeta})
+      .catch(err => toast('打开临时编辑失败：' + err.message));
+    return;
+  }
   const img = new Image();
   img.onload = () => {
-    if(d.action === 'temp'){
-      openTempImageEditor(d.name || 'image.png', img, { mcmeta:d.mcmeta });
-      return;
-    }
     const isEdit = d.action === 'edit';
     const card = createCardFromImageElement(d.name || 'image.png', img, {
       stayCurrent: !isEdit,
@@ -841,7 +1184,7 @@ function openShellLoadImageModal(fileName, dataURL, img){
     '<div class="li-list">' +
       '<button type="button" class="li-item" id="shLiTemp">' +
         '<span class="li-ico">' + iconSVG('tex', 15) + '</span>' +
-        '<span class="li-txt"><b>临时编辑图像</b><span>不加入仓库；按「保存回仓库」后才创建卡片</span></span>' +
+        '<span class="li-txt"><b>临时编辑图像</b><span>不加入仓库；按「保存为新卡片」后才创建卡片</span></span>' +
         '<span class="li-arr">›</span>' +
       '</button>' +
     '</div>';
@@ -898,7 +1241,8 @@ function openShellLoadImageModal(fileName, dataURL, img){
   if($('#shLiTemp')){
     $('#shLiTemp').onclick = () => {
       closeDialog();
-      openTempImageEditor(fileName, img);
+      openTemporaryTexture({name:fileName, url:dataURL})
+        .catch(err => toast('打开临时编辑失败：' + err.message));
     };
   }
 }
@@ -922,7 +1266,7 @@ function importImage(file){
 let dragDepth = 0;
 function showDrop(on){ $('#drop').classList.toggle('on', on); }
 window.addEventListener('dragenter', e => {
-  if(!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  if(!e.dataTransfer || ![...e.dataTransfer.types].includes('Files') || e.target.closest?.('.asset-pane')) return;
   dragDepth++; showDrop(true);
 });
 window.addEventListener('dragover', e => {

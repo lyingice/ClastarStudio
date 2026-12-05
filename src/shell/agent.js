@@ -8,7 +8,9 @@
 (() => {
   const LS_CONFIG = 'pixelWorkshop_agent_v1';
   const LS_KEY = 'pixelWorkshop_agentKey_v1';
-  const MAX_ROUNDS = 12;
+  const DEFAULT_MAX_ROUNDS = 32;
+  const MIN_ROUNDS = 4;
+  const MAX_ROUNDS_LIMIT = 80;
   const CONSENT_TIMEOUT = 30000;
   const IMAGE_PLACEHOLDER = '[图像预览已展示给用户]';
   const IMAGE_KEYS = new Set(['dataURL', 'thumb', 'full']);
@@ -23,6 +25,7 @@
     model: 'gpt-4o-mini',
     temperature: 0.7,
     maxTokens: 2048,
+    maxRounds: DEFAULT_MAX_ROUNDS,
     useProxy: 'auto',
     systemPrompt: DEFAULT_SYSTEM_PROMPT
   };
@@ -54,6 +57,8 @@
     if(Number.isFinite(t)) out.temperature = Math.max(0, Math.min(2, t));
     const mt = Number(raw.maxTokens);
     if(Number.isFinite(mt)) out.maxTokens = Math.max(1, Math.min(32768, Math.round(mt)));
+    const mr = Number(raw.maxRounds);
+    if(Number.isFinite(mr)) out.maxRounds = Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, Math.round(mr)));
     if(raw.useProxy === 'auto' || raw.useProxy === 'on' || raw.useProxy === 'off') out.useProxy = raw.useProxy;
     if(typeof raw.systemPrompt === 'string') out.systemPrompt = raw.systemPrompt.slice(0, 8000);
     return out;
@@ -76,6 +81,8 @@
     if(Number.isFinite(t)) next.temperature = Math.max(0, Math.min(2, t));
     const mt = Number(patch.maxTokens);
     if(Number.isFinite(mt)) next.maxTokens = Math.max(1, Math.min(32768, Math.round(mt)));
+    const mr = Number(patch.maxRounds);
+    if(Number.isFinite(mr)) next.maxRounds = Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT, Math.round(mr)));
     if(patch.useProxy === 'auto' || patch.useProxy === 'on' || patch.useProxy === 'off') next.useProxy = patch.useProxy;
     if(typeof patch.systemPrompt === 'string') next.systemPrompt = patch.systemPrompt.slice(0, 8000);
     config = sanitizeConfig(next);
@@ -1186,6 +1193,8 @@
     }
     const seq = ++runSeq;
     const alive = () => seq === runSeq;
+    const maxRounds = Math.max(MIN_ROUNDS, Math.min(MAX_ROUNDS_LIMIT,
+      Math.round(Number(config.maxRounds) || DEFAULT_MAX_ROUNDS)));
     state.busy = true;
     const userMessage = { role:'user', content:text };
     state.messages.push(userMessage);
@@ -1199,7 +1208,7 @@
     let completed = false;
 
     try{
-      for(let round=0; round<MAX_ROUNDS; round++){
+      for(let round=0; round<maxRounds; round++){
         if(interrupted()) throw abortError();
         if(round > 0) emit('status', '思考中…');
         const adapter = adapterFor(config.provider);
@@ -1286,7 +1295,7 @@
       }
       if(!completed && alive()){
         emit('status', '完成');
-        emit('error', '已达到最大工具调用轮数（' + MAX_ROUNDS + '），已停止。请简化需求后重试。');
+        emit('error', '已达到最大工具调用轮数（' + maxRounds + '），已停止。可以在设置里提高上限，或把需求拆成几步。');
       }
     }catch(err){
       if(isAbort(err)){

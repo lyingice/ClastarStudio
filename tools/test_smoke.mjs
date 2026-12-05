@@ -194,6 +194,31 @@ for (const [op, withBase, withoutBase] of [
   checkMask('从空集合合并选区 ' + op, combineSelectionMasks(null, nextMask, op), withoutBase);
 }
 
+/* ---------- 7. 模组纹理保持已知的图集布局与元数据 ---------- */
+const modEditorSrc = fs.readFileSync(path.join(ROOT, 'src/shell/editors.js'), 'utf8');
+const extract = (src, name) => src.match(new RegExp(`^function ${name}\\([^\\n]*\\{[\\s\\S]*?^\\}`, 'm'))?.[0] || '';
+const modEditorVM = vm.createContext({makeThumbInfo:() => ({url:'thumb', w:16, h:16})});
+const captureTexture = vm.runInContext([
+  ...['parseTextureMcmeta', 'cardTextureMcmeta', 'textureFrameSize'].map(name => extract(coreSrc, name)),
+  extract(modEditorSrc, 'textureEditorOutput'), 'textureEditorOutput'
+].join('\n'), modEditorVM);
+function projectOutput(card, frames, columns, animation, initial){
+  const size = {w:16, h:16, frames};
+  const win = {CT:{getSize:() => size, snapshot:() => ({columns})}, buildMcmeta:() => ({animation}),
+    buildStripCanvas:({columns}) => ({width:16 * columns, height:16 * Math.ceil(frames / columns), toDataURL:() => 'data:image/png;base64,AAA='})};
+  return captureTexture(win, {kind:'anim', _modCanvasMeta:{animation:initial}}, card, true);
+}
+const oldAnimation = {width:16, height:16, frametime:4, frames:[0,1,2,3], keep:'保留'};
+const originalCard = {texSize:{w:16,h:16,frames:4}, mcmeta:{animation:oldAnimation, texture:{blur:false}, extra:{custom:1}}};
+const tiled = projectOutput(originalCard, 4, 2, {frametime:4,width:16,height:16}, {frametime:4,width:16,height:16});
+ok('工程动画保持双列图集与明确帧序列', tiled.cv.width === 32 && tiled.cv.height === 32 && JSON.stringify(tiled.next.mcmeta.animation) === JSON.stringify(oldAnimation));
+ok('工程动作保留未知区段与显式 false', tiled.next.mcmeta.extra.custom === 1 && tiled.next.mcmeta.texture.blur === false);
+const oneFrame = projectOutput(originalCard, 1, 1, {frametime:4}, {frametime:4,width:16,height:16});
+ok('工程动画缩成一帧仍保留动画并去掉失效帧序列', oneFrame.next.anim && oneFrame.next.mcmeta.animation.frametime === 4 && !('frames' in oneFrame.next.mcmeta.animation));
+const minimalMeta = {animation:{frametime:4}};
+const vertical = projectOutput({texSize:{w:16,h:16,frames:5}, mcmeta:minimalMeta}, 5, 1, {frametime:4}, {frametime:4});
+ok('只画像素时不会展开原来隐式的帧尺寸', JSON.stringify(vertical.next.mcmeta) === JSON.stringify(minimalMeta));
+
 /* ---------- 结果 ---------- */
 console.log('\n' + (fail === 0 ? 'SMOKE PASS' : 'SMOKE FAIL') + '  pass=' + pass + ' fail=' + fail);
 if (fail) {

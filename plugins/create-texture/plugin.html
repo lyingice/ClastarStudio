@@ -158,8 +158,8 @@
   .tex-meta{font-size:8px;color:#7f7f7f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .ct-preview{width:100%;display:block;image-rendering:pixelated;border:1px solid #111;background:#191919}
   .field{display:flex;flex-direction:column;gap:3px;font-size:9.5px;color:#aaa;margin-bottom:6px}
-  .field input{height:27px;background:#202020;border:1px solid #111;color:#eee;padding:0 6px;outline:none}
-  .field input:focus{border-color:var(--accent)}
+  .field input,.field select{height:27px;background:#202020;border:1px solid #111;color:#eee;padding:0 6px;outline:none}
+  .field input:focus,.field select:focus{border-color:var(--accent)}
   .check{display:flex;align-items:center;gap:5px;font-size:10px;color:#bbb;margin:3px 0}
   .check input{width:13px;height:13px;accent-color:var(--accent);margin:0}
   .import-actions{display:flex;flex-direction:column;gap:5px;margin-top:7px}
@@ -250,7 +250,7 @@
         <details class="local-help">
           <summary>本地内容包怎么放？</summary>
           <div>把 Create 模组 jar 放进 <code>local/inbox/</code>，双击项目根目录的 <code>准备本地素材.bat</code>。<br>
-          扩展会自动读取生成的 <code>local/create-pack.zip</code>；GitHub 版只包含插件，不附带 Create 资产。</div>
+          扩展优先恢复上次导入并保存的本地包；没有保存包时读取生成的 <code>local/create-pack.zip</code>。GitHub 版只包含插件，不附带 Create 资产。</div>
         </details>
       </div>
       <div class="card" id="listCard" style="flex:1;min-height:0;display:flex;flex-direction:column">
@@ -276,7 +276,7 @@
     <section class="col right" id="rightCol">
       <div class="card">
         <h2>3 · 导入到仓库</h2>
-        <label class="field">工作区<input id="wsName" value="机械动力"></label>
+        <label class="field">工作区<select id="wsSelect"><option value="">正在读取工作区…</option></select></label>
         <label class="field">大类别<input id="catName" value="方块"></label>
         <label class="check"><input type="checkbox" id="importAll"> 导入所有扫描到的方块族</label>
         <div class="import-actions">
@@ -308,7 +308,7 @@
 
 <div class="cr-tip" id="crTip"></div>
 <div class="toast" id="toast"></div>
-<div class="modal" id="modal"><div class="modal-box"><button class="x" id="modalX">×</button><h3 id="modalTitle">预览</h3><p id="modalSub"></p><canvas id="modalCv"></canvas><div class="modal-actions"><button class="btn" id="modalReplace">替换本地 PNG</button><button class="btn pri" id="modalCanvasEdit">在画布中编辑</button></div></div></div>
+<div class="modal" id="modal"><div class="modal-box"><button class="x" id="modalX">×</button><h3 id="modalTitle">预览</h3><p id="modalSub"></p><canvas id="modalCv"></canvas><div class="modal-actions"><button class="btn" id="modalReplace">替换本地 PNG</button><button class="btn" id="modalTempEdit" title="打开独立副本，不写入项目卡或素材库">临时编辑</button><button class="btn pri" id="modalCanvasEdit">在画布中编辑</button></div></div></div>
 <input type="file" id="texReplaceInput" accept="image/png,image/jpeg,image/webp" hidden>
 
 <script>
@@ -496,7 +496,7 @@ const PWModelView = (() => {
     opts = opts || {};
     const parts = (set.parts || []).filter(p => p && p.raw);
     let angle = +opts.angle || 0;
-    let yaw = opts.yaw == null ? -35 : opts.yaw;
+    let yaw = opts.yaw == null ? -145 : opts.yaw;
     let pitch = opts.pitch == null ? 26 : opts.pitch;
     let zoom = opts.zoom || 1;
 
@@ -693,7 +693,7 @@ const PWModelView = (() => {
         try{ resolve(c.toDataURL('image/png')); }catch(_){ resolve(null); }
         if(view) view.destroy();
       };
-      view = render(c, set, { width:size, height:size, dpr, yaw:-35, pitch:26, angle:0 });
+      view = render(c, set, { width:size, height:size, dpr, yaw:-145, pitch:26, angle:0 });
       setTimeout(finish, 900);
     });
   }
@@ -750,7 +750,7 @@ const PWModelView = (() => {
   const placeBoard = { active:false, w:3, h:3, layers:1, layer:0, cells:null, auto:true, windows:true };
   let previewCtx = null;   // { f, branch } 供改拼接尺寸后重绘
   let previewToken = 0;
-  let previewCam = { yaw:-35, pitch:26, zoom:1 };
+  let previewCam = { yaw:-145, pitch:26, zoom:1 };
   let previewDrag = null;
   let previewRaf = null;
   let previewResizeObs = null;
@@ -773,6 +773,30 @@ const PWModelView = (() => {
   function setProgress(msg){ const p = $('#progress'); if(p) p.textContent = msg || ''; }
   function setHostState(msg){ const p = $('#hostState'); if(p) p.textContent = msg; }
   function setArchiveState(msg){ const p = $('#archiveState'); if(p) p.textContent = msg; }
+  function packApiMissing(err){
+    /* 只认「宿主 API 不可用」：旧宿主没有 pack.*，或新宿主拒绝非官方安装来源。
+       包损坏/解压失败/CRC 错误都不能走回退，避免把失败包悄悄当成可用包。 */
+    if(err && (err.code === 'PACK_API_UNAVAILABLE' || err.code === 'API_UNAVAILABLE')) return true;
+    return /^未知 API[：:]\s*pack\.(?:prepare|persist|restore)$/.test(String((err && err.message) || err || ''));
+  }
+  function setPackInfo(name, size, note){
+    const bits = [name || '本地机械动力内容包'];
+    if(size) bits.push((size / 1024 / 1024).toFixed(1) + ' MB');
+    if(note) bits.push(note);
+    $('#fileName').textContent = bits.join(' · ');
+  }
+  async function prepareArchive(buffer, name, reload){
+    try{
+      const res = await call('pack.prepare', { buffer, name }, [buffer]);
+      if(!res || !res.archiveId) throw new Error('宿主没有返回归档会话');
+      return { archiveId:res.archiveId, entries:res.entries || [], packApi:true };
+    }catch(err){
+      if(!packApiMissing(err)) throw err;
+      const retry = reload ? await reload() : buffer;
+      const res = await call('zip.read', { buffer:retry }, [retry]);
+      return { archiveId:res.archiveId, entries:res.entries || [], packApi:false };
+    }
+  }
   function call(method, params, transfer){
     return ready.then(() => new Promise((resolve, reject) => {
       const requestId = ++seq;
@@ -790,6 +814,7 @@ const PWModelView = (() => {
       hostReady = true;
       resolveReady();
       setHostState('已连接 · ' + (d.plugin ? d.plugin.name : '宿主'));
+      refreshWorkspaceOptions().catch(() => {});
       if(d.payload && d.payload.cardId) loadCard(d.payload.cardId);
       else loadPack();
       return;
@@ -803,7 +828,11 @@ const PWModelView = (() => {
       if(!p) return;
       pending.delete(d.requestId);
       if(d.ok) p.resolve(d.result);
-      else p.reject(new Error(d.error || '宿主 API 失败'));
+      else{
+        const error = new Error(d.error || '宿主 API 失败');
+        if(d.code) error.code = d.code;
+        p.reject(error);
+      }
       return;
     }
     if(d.type === 'navigate' && d.data && d.data.cardId){
@@ -812,13 +841,46 @@ const PWModelView = (() => {
   });
   window.parent.postMessage({ __pwPluginHost:1, pluginId:PLUGIN_ID, type:'ready' }, '*');
 
+  async function refreshWorkspaceOptions(){
+    const sel = $('#wsSelect');
+    if(!sel) return;
+    const prev = sel.value;
+    let list = [], currentId = '', loaded = false;
+    try{
+      const res = await call('library.list');
+      list = (res.workspaces || []).filter(w => !w.assetLibrary);
+      currentId = res.current && res.current.id;
+      loaded = true;
+    }catch(_){}
+    if(!loaded) return;
+    sel.innerHTML = '';
+    if(!list.length){
+      const o = document.createElement('option');
+      o.value = ''; o.textContent = '（没有工作区，将新建「机械动力」）';
+      sel.appendChild(o);
+      return;
+    }
+    list.forEach(w => {
+      const o = document.createElement('option');
+      o.value = w.id;
+      o.textContent = w.name;
+      o.dataset.name = w.name;
+      sel.appendChild(o);
+    });
+    const pick = list.find(w => w.id === prev)
+      || list.find(w => w.name === '机械动力')
+      || list.find(w => w.id === currentId)
+      || list[0];
+    sel.value = pick.id;
+  }
+
   /* ---------------- 文件 / ZIP ---------------- */
   async function loadPack(file){
     if(packLoading) return;
     packLoading = true;
     const fileInput = $('#file');
     fileInput.disabled = true;
-    const name = file ? file.name : '本地机械动力内容包';
+    const defaultName = '本地机械动力内容包';
     const reportStage = msg => {
       setProgress(msg);
       if(archive) return;
@@ -827,15 +889,66 @@ const PWModelView = (() => {
       $('#detail').innerHTML = '<div class="empty"><b>正在载入机械动力</b><span>' + escapeHtml(msg) + '</span></div>';
     };
     try{
+      /* 没有选择文件时：优先恢复上次成功保存的本地包，没有再读 local/create-pack.zip。
+         由用户主动选择文件时仍走导入路径，不碰已保存的项目卡（loadCard 独立）。 */
+      if(!file){
+        reportStage('检查已保存的本地包…');
+        let saved = null;
+        try{
+          saved = await call('pack.restore');
+        }catch(err){
+          if(!packApiMissing(err)) console.warn('[create-texture] 恢复本地包失败', err);
+        }
+        if(saved && saved.archiveId && Array.isArray(saved.entries)){
+          reportStage('由本地包恢复…');
+          try{
+            const savedName = saved.name || defaultName;
+            await scanArchive({ id:saved.archiveId, entries:saved.entries, name:savedName });
+            setPackInfo(savedName, +saved.size || 0, '由本地包恢复');
+            return;
+          }catch(err){
+            console.warn('[create-texture] 已保存的本地包恢复失败', err);
+            toast('已保存的本地包恢复失败，改读本地内容包');
+          }
+        }
+      }
       reportStage(file ? '读取资源包…' : '检查本地机械动力内容包…');
       const { buffer, size } = file
         ? { buffer:await file.arrayBuffer(), size:file.size }
         : await call('net.fetch', { url:'local/create-pack.zip', maxBytes:80 * 1024 * 1024 });
       reportStage('读取 ZIP 目录…');
-      const res = await call('zip.read', { buffer }, [buffer]);
+      /* 用户导入走 pack.prepare（成功后才能 persist）；内置包沿用 zip.read，不覆盖已保存包。 */
+      const res = file
+        ? await prepareArchive(buffer, file.name, () => file.arrayBuffer())
+        : await call('zip.read', { buffer }, [buffer]);
       reportStage('解析方块状态和模型…');
-      await scanArchive({ id:res.archiveId, entries:res.entries, name });
-      $('#fileName').textContent = name + ' · ' + (size / 1024 / 1024).toFixed(1) + ' MB';
+      const pack = { id:res.archiveId, entries:res.entries, name:file ? file.name : defaultName };
+      await scanArchive(pack);
+      /* 内置 local/create-pack.zip 只作为兜底展示，不覆盖上次成功保存的本地包。 */
+      if(!file){
+        setPackInfo(pack.name, size);
+        return;
+      }
+      if(res.packApi === false){
+        setPackInfo(pack.name, size, '当前环境不支持保存，下次不会恢复');
+        return;
+      }
+      let persisted = null, saveError = '';
+      try{
+        /* 不传 timeout：持久化必须等宿主写完，避免慢盘被前端误判为失败。 */
+        persisted = await call('pack.persist', { archiveId:res.archiveId });
+      }catch(err){
+        saveError = err.message || String(err);
+      }
+      const savedName = (persisted && persisted.name) || pack.name;
+      const savedSize = persisted && persisted.size ? persisted.size : size;
+      if(saveError){
+        setPackInfo(pack.name, size, '保存失败，下次不会恢复');
+        toast('已载入，但保存为本地包失败：' + saveError + '（下次不会恢复）');
+      }else{
+        setPackInfo(savedName, savedSize, '已保存为本地包');
+        toast('已保存为本地包，下次打开自动恢复');
+      }
     }catch(err){
       const missing = !file && err.message === 'HTTP 404';
       setProgress(missing ? '没有本地内容包，请选择 Create jar / 资源包' : '读取失败：' + err.message);
@@ -905,6 +1018,13 @@ const PWModelView = (() => {
       }
       const res = await call('assets.syncTextures', { items });
       if(archive !== pack) return;
+      /* 新宿主会回滚未保存的本批旧卡；此时只提示素材库结果，不改变 Create 包状态。
+         旧宿主没有 saved 字段，仍走原来的完成文案。 */
+      if(res.saved === false){
+        if(sh) sh.textContent = '常规纹理未保存到素材库；本地内容包不受影响';
+        if(!silent) toast('常规纹理未保存到素材库；本地内容包不受影响');
+        return;
+      }
       if(sh) sh.textContent = `已归属 ${blockCount} 个常规方块 · 新增 ${res.added} 张，已有 ${res.dup} 张`;
       if(!silent) await call('toast', { message:'素材库同步完成：新增 ' + res.added + ' 张常规方块纹理' });
     }catch(err){
@@ -948,8 +1068,6 @@ const PWModelView = (() => {
       }catch(_){}
     }
     if(!blockstates.size) throw new Error('没有可读取的 Create 方块状态');
-    archive = pack;
-    storedMode = false;
     thumbGen++;
     thumbCache.clear();
     modelSideCache.clear();
@@ -1055,6 +1173,9 @@ const PWModelView = (() => {
         isDynamic:branches.some(b => b.dynamic || (b.elements || []).some(el => isDynamicElementName(el.name)))
       });
     }
+    if(!out.length && !stBlocks.length) throw new Error('没有可用的 Create 方块');
+    archive = pack;
+    storedMode = false;
     staticBlocks = stBlocks;
     staticTexItems = [...stTexMap.values()];
     if($('#staticCount')) $('#staticCount').textContent = staticBlocks.length;
@@ -1309,7 +1430,7 @@ const PWModelView = (() => {
     currentBranchId = '';
     previewAngle = 0;
     previewToken++;
-    previewCam = { yaw:-35, pitch:26, zoom:1 };
+    previewCam = { yaw:-145, pitch:26, zoom:1 };
     renderList();
     renderDetailLoading(f);
     try{
@@ -1353,6 +1474,7 @@ const PWModelView = (() => {
     const bs = f.branches || [];
     return bs.find(b => b.item && (b.elements.length || b.kind === 'obj'))
       || bs.find(b => b.kind === 'obj')
+      || bs.find(b => b.kind === 'block' && b.elements.length && /window|pane|glass/i.test((b.label || '') + ' ' + (b.key || '')))
       || bs.find(b => b.kind === 'block' && b.elements.length)
       || bs.find(b => b.elements.length)
       || bs.find(b => b.kind === 'item')
@@ -1371,7 +1493,7 @@ const PWModelView = (() => {
         await ensurePreviewTextures(f, paths);
         const cv = document.createElement('canvas');
         cv.width = size; cv.height = size;
-        await paintObjOnCanvas(cv, f, branch, data, size, size, 1, { yaw:-35, pitch:26, zoom:1 }, 0);
+        await paintObjOnCanvas(cv, f, branch, data, size, size, 1, { yaw:-145, pitch:26, zoom:1 }, 0);
         return cv.toDataURL('image/png');
       }catch(_){}
     }
@@ -1382,7 +1504,7 @@ const PWModelView = (() => {
       await Promise.all((part.raw.textures || []).map(t => t.source ? imageOf(t.source).catch(() => null) : null));
       const cv = document.createElement('canvas');
       cv.width = size; cv.height = size;
-      const view = PWModelView.render(cv, { parts:[part] }, { width:size, height:size, dpr:1, yaw:-35, pitch:26, zoom:1.05, angle:0 });
+      const view = PWModelView.render(cv, { parts:[part] }, { width:size, height:size, dpr:1, yaw:-145, pitch:26, zoom:1.05, angle:0 });
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       const url = cv.toDataURL('image/png');
       if(view) view.destroy();
@@ -2319,7 +2441,7 @@ const PWModelView = (() => {
     });
   }
   function resetPreviewView(){
-    previewCam = { yaw:-35, pitch:26, zoom:1 };
+    previewCam = { yaw:-145, pitch:26, zoom:1 };
     redrawPreview3D();
   }
   function togglePreviewExpand(){
@@ -3096,7 +3218,7 @@ const PWModelView = (() => {
       const shared = branchSharedCount(f, t.path);
       const meta = [t.kind === 'ct' ? (t.grid ? 'CT ' + t.grid + '×' + t.grid : 'CT') : t.kind === 'scroll' ? '滚动' : t.kind === 'animation' ? '动画' : '纹理', t.path.split('/').pop(), shared > 1 ? '共享×' + shared : ''].filter(Boolean).join(' · ');
       const foot = storedMode
-        ? `<div class="tex-foot"><span class="tex-edit-pill">画布编辑</span><button type="button" class="tex-rep-btn" data-tex-replace="${escapeHtml(t.path)}">替换</button></div>`
+        ? `<div class="tex-foot"><span class="tex-edit-pill">画布编辑</span><button type="button" class="tex-rep-btn" data-tex-preview="${escapeHtml(t.path)}" title="预览纹理，可打开临时编辑副本">预览</button><button type="button" class="tex-rep-btn" data-tex-replace="${escapeHtml(t.path)}">替换</button></div>`
         : '';
       return `<div class="tex" data-tex="${escapeHtml(t.path)}" title="${storedMode ? '点击直接打开画布编辑' : '点击查看 / 编辑纹理'}"><div class="tex-thumb">${t.data ? (t.mcmeta?.animation && !t.connected ? '<canvas></canvas>' : `<img src="${t.data}" alt="">`) : '<span class="hint">无图</span>'}</div>` +
         `<div class="tex-name">${escapeHtml(t.name)}</div><div class="tex-meta">${escapeHtml(meta)}</div>${foot}</div>`;
@@ -3121,6 +3243,13 @@ const PWModelView = (() => {
         currentBranchId = el.dataset.branch;
         previewAngle = 0;
         renderDetail(f);
+      };
+    });
+    $('#detail').querySelectorAll('[data-tex-preview]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        const t = f.textures.find(x => x.path === btn.dataset.texPreview);
+        if(t) showTextureModal(f, t);
       };
     });
     $('#detail').querySelectorAll('[data-tex-replace]').forEach(btn => {
@@ -3184,6 +3313,18 @@ const PWModelView = (() => {
     const m = $('#modal'), cv = $('#modalCv');
     $('#modalTitle').textContent = f.id + ' / ' + t.name;
     $('#modalSub').textContent = t.kind === 'ct' ? '连接纹理图集 · 每格 16×16' : t.kind === 'scroll' ? '滚动纹理' : t.kind === 'animation' ? '动画纹理' : '普通纹理';
+    const canvasEdit = $('#modalCanvasEdit');
+    if(canvasEdit){
+      canvasEdit.style.display = storedMode ? '' : 'none';
+      canvasEdit.textContent = '编辑材质（写回）';
+    }
+    const tempEdit = $('#modalTempEdit');
+    if(tempEdit){
+      tempEdit.style.display = '';
+      tempEdit.disabled = !t.data;
+      tempEdit.classList.toggle('pri', !storedMode);
+      tempEdit.textContent = '临时编辑';
+    }
     m.classList.add('on');
     if(t.mcmeta?.animation && !t.connected){
       const session = modalTex;
@@ -3263,8 +3404,18 @@ const PWModelView = (() => {
         if(!slots.length) continue;
         const main = slots.find(s => s.kind === 'texture') || slots[0];
         const thumb3d = await renderThumbForFamily(f, 160).catch(() => null);
+        /* 缩略图使用的分支必须一并保存，否则下次打开/保存会换一个分支重绘，
+           方块卡会从“带窗户/物品模型”的预览变成默认方块。 */
+        const thumbBranch = pickThumbBranch(f);
+        const branchSources = [];
+        for(const b of (f.branches || [])){
+          if(b === thumbBranch) continue;
+          if(branchSources.length >= 8) break;
+          branchSources.push(b);
+        }
+        if(thumbBranch && branchSources.indexOf(thumbBranch) < 0) branchSources.push(thumbBranch);
         const savedBranches = [];
-        for(const b of (f.branches || []).slice(0, 8)){
+        for(const b of branchSources){
           let objData = null;
           if(b.kind === 'obj'){
             try{
@@ -3304,13 +3455,18 @@ const PWModelView = (() => {
       }
       if(!cards.length) throw new Error('没有可导入的纹理');
       $('#importHint').textContent = '写入仓库…';
+      await refreshWorkspaceOptions().catch(() => {});
+      const wsSel = $('#wsSelect');
+      const wsId = wsSel && wsSel.value;
+      const wsName = (wsSel && wsSel.selectedOptions[0] && wsSel.selectedOptions[0].dataset.name) || '机械动力';
       const res = await call('library.addCards', {
-        workspaceName:$('#wsName').value.trim() || '机械动力',
+        workspaceId:wsId || undefined,
+        workspaceName:wsName,
         categoryName:$('#catName').value.trim() || '方块',
         cards
       });
       await call('toast', { message:'已导入 ' + res.added + ' 个 Create 方块族' });
-      $('#importHint').textContent = '已导入 ' + res.added + ' 个方块族到工作区。';
+      $('#importHint').textContent = '已导入 ' + res.added + ' 个方块族到「' + wsName + '」。';
       btn.textContent = '导入选中';
       btn.disabled = false;
       return res;
@@ -3324,6 +3480,28 @@ const PWModelView = (() => {
     }
   }
 
+  /* ---------------- 临时编辑（不写回卡片/素材库） ---------------- */
+  async function openTemporaryTextureEditor(f, t){
+    if(!t || !t.data){ toast('这张纹理没有图像数据，无法临时编辑'); return false; }
+    const name = (f.zhName || f.id || '纹理') + ' · ' + (t.name || '纹理');
+    try{
+      const res = await call('assets.editTemporary', {
+        name,
+        data:t.data,
+        mcmeta:t.mcmeta || null
+      });
+      if(res === false) throw new Error('宿主没有打开临时编辑');
+      toast('已打开临时编辑：' + name + '（不会写入项目卡）');
+      return true;
+    }catch(err){
+      let msg = String((err && err.message) || err || '未知错误');
+      if(/未知 API[：:]\s*assets\.editTemporary/.test(msg)){
+        msg = '当前宿主不支持临时编辑（assets.editTemporary），请升级宿主';
+      }
+      toast('临时编辑失败：' + msg);
+      return false;
+    }
+  }
   /* ---------------- 从仓库卡片打开 ---------------- */
   async function openCanvasEditor(f, t){
     if(!t || !t.data){ toast('这张纹理没有图像数据'); return; }
@@ -3396,7 +3574,7 @@ const PWModelView = (() => {
       currentBranchId = '';
       previewAngle = 0;
       previewToken++;
-      previewCam = { yaw:-35, pitch:26, zoom:1 };
+      previewCam = { yaw:-145, pitch:26, zoom:1 };
       const slots = (cr.slots || []).map(s => Object.assign({}, s, { data:s.data || null }));
       const savedBranches = Array.isArray(cr.branches) ? cr.branches.map(b => Object.assign({}, b, {
         texturePaths:modelBranchTexturePaths(b)
@@ -3519,6 +3697,11 @@ const PWModelView = (() => {
   $('#modal').addEventListener('click', e => { if(e.target.id === 'modal') closeTextureModal(); });
   document.addEventListener('keydown', e => { if(e.key === 'Escape') closeTextureModal(); });
   $('#modalReplace').onclick = () => $('#texReplaceInput').click();
+  $('#modalTempEdit').onclick = async () => {
+    if(!modalTex) return;
+    const { f, t } = modalTex;
+    if(await openTemporaryTextureEditor(f, t)) closeTextureModal();
+  };
   $('#modalCanvasEdit').onclick = () => {
     if(!modalTex) return;
     const { f, t } = modalTex;

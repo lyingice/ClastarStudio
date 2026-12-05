@@ -53,6 +53,7 @@
   padding:1px 3px;font-size:9.5px;color:#929292}
 .pwc-rgb input{height:21px;padding:0 2px;border:0;background:transparent;text-align:right}
 .pwc-row{display:flex;align-items:flex-start;gap:6px;margin-top:7px;min-height:18px}
+.pwc-row[hidden]{display:none}
 .pwc-lbl{flex:0 0 auto;font-size:9.5px;color:#858585;padding-top:3px}
 .pwc-swatches{flex:1;display:flex;flex-wrap:wrap;gap:3px;min-width:0}
 .pwc-chip{

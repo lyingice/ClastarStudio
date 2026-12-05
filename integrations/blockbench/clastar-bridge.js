@@ -11,9 +11,13 @@
   const PLUGIN_ID = 'clastar-bridge';
   const DEFAULT_URL = 'https://lyingice.github.io/ClastarStudio/';
   const URL_KEY = 'clastar_bridge_url';
+  const CAPABILITIES = { projectBinding:true, temporaryProject:true };
   let actions = [];
-  let session = { source:null, origin:'', nonce:'', loadId:'' };
+  let session = { source:null, origin:'', nonce:'' };
   let clastarWindow = null;
+  /* 实际当前 Project 对象 -> 最近一次从像素工坊载入时授权的 { nonce, id }。
+     session.loadId 只能表示“最后一次载入”，无法区分用户随后切回的项目。 */
+  const projectBindings = new WeakMap();
 
   function say(msg){
     try{ Blockbench.showQuickMessage(msg, 2600); }
@@ -66,7 +70,7 @@
     dialog.show();
   }
   function openSession(url){
-    session = { source:null, origin:'', nonce:'', loadId:'' };
+    session = { source:null, origin:'', nonce:'' };
     try{
       clastarWindow = window.open(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'bb=1', 'clastar-bridge');
     }catch(_){ clastarWindow = null; }
@@ -86,19 +90,20 @@
       session.source = event.source;
       session.origin = event.origin || '';
       session.nonce = data.nonce;
-      if(!same) session.loadId = '';
-      send({ type:'bb:ready', name:'Clastar Bridge', version:'0.1.0' });
+      send({ type:'bb:ready', name:'Clastar Bridge', version:'0.2.0', capabilities:CAPABILITIES });
       if(!same) say('已连接像素工坊');
       return;
     }
 
     if(data.type === 'clastar:load'){
       if(!validSession(event, data)) return;
-      loadProject(data);
+      loadProject(data, data.nonce);
     }
   }
 
-  function loadProject(data){
+  function loadProject(data, authorizedNonce){
+    const loadId = String(data.id == null ? '' : data.id).trim();
+    const loadNonce = String(authorizedNonce || session.nonce || '');
     let project = data.project;
     if(typeof project === 'string'){
       try{ project = JSON.parse(project); }
@@ -111,10 +116,14 @@
     const go = () => {
       try{
         Codecs.project.load(project, { path:(data.name || 'clastar_model') + '.bbmodel', no_file:true });
-        if(Project) Project.saved = true;
-        session.loadId = data.id || '';
+        if(Project){
+          Project.saved = true;
+          /* 绑定成功载入后的实际 Project 对象，而不是记全局“最后一次 loadId”。 */
+          projectBindings.set(Project, { nonce:loadNonce, id:loadId });
+        }
         say('已载入：' + (data.name || Project.name || '模型'));
-        send({ type:'bb:loaded', id:session.loadId });
+        /* 若确认载入期间已经换了会话，不要把旧会话的载入结果回给新会话。 */
+        if(loadNonce === session.nonce) send({ type:'bb:loaded', id:loadId });
       }catch(err){
         send({ type:'bb:error', message:'载入失败：' + (err.message || err) });
       }
@@ -141,6 +150,11 @@
       say('Blockbench 里还没有打开项目');
       return;
     }
+    const binding = projectBindings.get(Project);
+    if(!binding || !binding.id || binding.nonce !== session.nonce){
+      say('当前 Blockbench 工程不是本会话从像素工坊载入的，未发送；请从像素工坊重新打开。');
+      return;
+    }
     let project;
     try{ project = Codecs.project.compile(Project); }
     catch(err){ send({ type:'bb:error', message:'编译工程失败：' + (err.message || err) }); return; }
@@ -151,7 +165,7 @@
     }catch(_){}
     const ok = send({
       type:'bb:save',
-      id:session.loadId || '',
+      id:binding.id,
       name:Project.name || 'model',
       project,
       thumbnail
@@ -182,7 +196,7 @@
     author:'lying_ice',
     description:'像素工坊模型库 ↔ Blockbench 双向同步',
     icon:'icon-blockbench_file',
-    version:'0.1.0',
+    version:'0.2.0',
     variant:'both',
     min_version:'4.12.0',
     await_loading:true,

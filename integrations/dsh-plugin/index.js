@@ -65,11 +65,16 @@ function resolveEntry(data, bridgeDir, { ref = "", id = "", name = "" } = {}) {
 
   for (const a of assets) {
     if ((ref && a.ref === ref) || (id && a.id === id) || (name && a.name === name)) {
-      const resolvedFiles = (a.paths || []).map((rel) => {
-        const safe = safeRelPath(rel)
+      const targetPaths = Array.isArray(a.paths) ? a.paths : []
+      const stagingPaths = Array.isArray(a.stagingPaths) && a.stagingPaths.length === targetPaths.length
+        ? a.stagingPaths
+        : null
+      const resolvedFiles = targetPaths.map((rel, i) => {
+        const sourceRel = (stagingPaths && stagingPaths[i]) ? stagingPaths[i] : rel
+        const safe = safeRelPath(sourceRel)
         const abs = safe ? path.resolve(filesRoot, safe) : null
         const ok = Boolean(abs && isInsideDir(filesRoot, abs) && fs.existsSync(abs) && fs.statSync(abs).isFile())
-        return { relPath: rel, absPath: ok ? abs : null, exists: ok }
+        return { relPath: rel, sourceRelPath: sourceRel, absPath: ok ? abs : null, exists: ok }
       })
       return { type: "asset", item: { ...a, resolvedFiles } }
     }
@@ -104,7 +109,7 @@ export function apply(ctx, config = {}) {
 
   registered.push(ctx.tools.register(defineTool({
     name: "clastar_list_assets",
-    description: "列出像素工坊 (Clastar Studio) 已同步的贴图、方块材质、动画、盔甲与 3D 模型资产及其确定性引用句柄。",
+    description: "列出像素工坊 (Clastar Studio) 已同步的贴图、方块材质（含机械动力方块族）、动画、盔甲与 3D 模型资产及其确定性引用句柄。",
     parameters: {
       query: { type: "string", description: "按名称、句柄或路径过滤关键词" },
       kind: { type: "string", description: "按类型过滤：block | item | anim | armor | equip | texture | model" },
@@ -129,7 +134,8 @@ export function apply(ctx, config = {}) {
         if (kind && kind !== "model" && String(a.kind || "").toLowerCase() !== kind) return false
         if (ws && String(a.workspace || "").toLowerCase() !== ws) return false
         if (q) {
-          const hay = [a.name, a.ref, a.kind, ...(a.paths || [])].join(" ").toLowerCase()
+          const c = a.create || {}
+          const hay = [a.name, a.ref, a.kind, a.source, c.family, c.blockId, c.zhName, ...(a.paths || [])].join(" ").toLowerCase()
           if (!hay.includes(q)) return false
         }
         return true

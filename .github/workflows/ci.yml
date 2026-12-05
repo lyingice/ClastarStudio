@@ -58,7 +58,9 @@ jobs:
       - name: Run behavior smoke tests
         run: |
           node tools/test_smoke.mjs
-          node --test plugins/block-library/block-library.test.mjs
+          node --test tools/test_mod_workspace_fs.mjs plugins/block-library/block-library.test.mjs
+          node --test tools/test_pack_convert.mjs tools/test_local_packs.mjs
+          node --test tools/test_recent_colors.mjs tools/test_canvas_palette.mjs tools/test_mod_workspace_home.mjs tools/test_temporary_assets.mjs
 
       - name: Start server and smoke test homepage
         run: |

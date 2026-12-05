@@ -803,6 +803,10 @@
             <input type="number" data-ag-maxtokens min="1" max="32768" step="64" value="${E(cfg.maxTokens)}">
           </label>
         </div>
+        <label class="ag-field"><span>最大工具轮数（4–80）</span>
+          <input type="number" data-ag-maxrounds min="4" max="80" step="1" value="${E(cfg.maxRounds || 32)}">
+          <span class="ag-field-hint">每轮算一次模型工具调用请求；复杂插件/项目任务建议 32–48。</span>
+        </label>
         <label class="ag-field"><span>系统提示词</span>
           <textarea data-ag-system rows="5" spellcheck="false">${E(cfg.systemPrompt || '')}</textarea>
         </label>
@@ -917,6 +921,7 @@
     const model = q('[data-ag-model]').value.trim();
     let temperature = Number(q('[data-ag-temp]').value);
     let maxTokens = Number(q('[data-ag-maxtokens]').value);
+    let maxRounds = Number(q('[data-ag-maxrounds]').value);
     const useProxy = q('[data-ag-proxy]').value;
     const systemPrompt = q('[data-ag-system]').value;
     const keyInput = q('[data-ag-key]');
@@ -930,8 +935,10 @@
     if(!model){ say('请填写模型名称'); q('[data-ag-model]').focus(); return; }
     if(!Number.isFinite(temperature)) temperature = 0.7;
     if(!Number.isFinite(maxTokens)) maxTokens = 2048;
+    if(!Number.isFinite(maxRounds)) maxRounds = 32;
     temperature = Math.max(0, Math.min(2, temperature));
     maxTokens = Math.max(1, Math.min(32768, Math.round(maxTokens)));
+    maxRounds = Math.max(4, Math.min(80, Math.round(maxRounds)));
 
     if(remember && keyValue && !passphrase){
       say('勾选「加密记住」后，请设置解锁口令');
@@ -951,7 +958,7 @@
     let keyError = null;
     try{
       api.setConfig({
-        provider, baseUrl, model, temperature, maxTokens, useProxy, systemPrompt
+        provider, baseUrl, model, temperature, maxTokens, maxRounds, useProxy, systemPrompt
       });
       if(keyValue){
         try{
