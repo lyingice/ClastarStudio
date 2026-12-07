@@ -2445,13 +2445,16 @@ function openSettings(){
     (typeof PWShortcuts !== 'undefined' ? PWShortcuts.settingsRowHTML() : '') +
     (typeof PWPlugins !== 'undefined' ? PWPlugins.settingsRowHTML() : '') +
     (typeof PWUpdates !== 'undefined' ? PWUpdates.rowHTML() : '') +
-    (typeof PWAgent !== 'undefined' ? PWAgent.settingsRowHTML() : '') +
+    '<div class="opt" data-set="external-agent"><div class="oi">' + iconSVG('ai',16) + '</div>' +
+      '<div class="ot"><b>外部 Agent / MCP</b><span>配对本机客户端，读取当前纹理并生成候选</span></div></div>' +
+    (typeof PWAgent !== 'undefined' && PWExtensions.isEnabled('ai-assistant') ? PWAgent.settingsRowHTML() : '') +
     (typeof PWExtensions !== 'undefined' ? PWExtensions.settingsHTML() : '') +
     themeSectionHTML() + installRowHTML() +
     '<label class="opt set-recent" for="setRecentColors"><span class="oi">' + iconSVG('palette',16) + '</span>' +
       '<span class="ot"><b>最近颜色</b></span>' +
       '<select id="setRecentColors"><option value="persistent">跨重启保留</option>' +
       '<option value="session">仅本次运行保留</option><option value="off">不记录</option></select></label>' +
+    (typeof PWDownloads !== 'undefined' ? PWDownloads.settingsRowHTML() : '') +
     '<div class="opt" data-set="export"><div class="oi">' + iconSVG('box',16) + '</div>' +
       '<div class="ot"><b>导出数据</b><span>把所有工作区 / 回收站存成 JSON 备份</span></div></div>' +
     '<div class="opt" data-set="import"><div class="oi">' + iconSVG('folder',16) + '</div>' +
@@ -2465,6 +2468,7 @@ function openSettings(){
   renderThemePicker();
   if(typeof PWExtensions !== 'undefined') PWExtensions.bindSettings($('#dlgBody'));
   const body = $('#dlgBody');
+  if(typeof PWDownloads !== 'undefined') PWDownloads.mount(body);
   const recentMode = body.querySelector('#setRecentColors');
   recentMode.value = PWRecentColors.config().mode;
   recentMode.onchange = () => PWRecentColors.setMode(recentMode.value);
@@ -2476,8 +2480,11 @@ function openSettings(){
   if(plRow && typeof PWPlugins !== 'undefined') plRow.onclick = () => { closeDialog(); PWPlugins.openPluginCenter(); };
   const upRow = body.querySelector('[data-set="update"]');
   if(upRow && typeof PWUpdates !== 'undefined') upRow.onclick = () => PWUpdates.checkAndShow();
+  const extAgentRow = body.querySelector('[data-set="external-agent"]');
+  extAgentRow.onclick = () => { closeDialog(); PWBridge.openModal(); };
   const agRow = body.querySelector('[data-set="agent"]');
-  if(agRow && typeof PWAgent !== 'undefined') agRow.onclick = () => { closeDialog(); PWAgent.open(); PWAgent.openConfig(); };
+  if(agRow && typeof PWAgent !== 'undefined') agRow.onclick = () => { closeDialog(); PWAgent.openConfig(); };
+  body.querySelector('[data-ext-toggle="ai-assistant"]')?.addEventListener('change', () => openSettings());
   $('#themeCur').onclick = () => $('#setTheme').classList.toggle('open');
   body.querySelector('[data-set="export"]').onclick = () => { closeDialog(); exportData(); };
   body.querySelector('[data-set="import"]').onclick = () => { closeDialog(); $('#dataPick').click(); };

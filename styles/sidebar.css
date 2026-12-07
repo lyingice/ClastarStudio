@@ -189,6 +189,8 @@ body.rail-resizing .rail-resizer::after{background:var(--accent2)}
 .pack-paths span{margin-left:auto;color:#888;font-size:10px;white-space:nowrap}
 .pack-paths .more{color:#888;justify-content:center}
 .pack-note{margin:0;font-size:10.5px;line-height:1.7;color:#999}
+#dshTexturePairing{flex:none}
+#btnMcpSharing[hidden]{display:none}
 .pack-foot{flex:0 0 auto;display:flex;gap:8px;align-items:center;padding:10px 15px calc(10px + env(safe-area-inset-bottom));
   background:#2a2a2a;border-top:2px solid #101010}
 .pack-foot .btn.pri{margin-left:auto;min-width:108px}

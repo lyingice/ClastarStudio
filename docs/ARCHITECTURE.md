@@ -228,6 +228,13 @@ GitHub Actions 在每次 push / pull request 时运行同样检查，并启动�
 
 `.github/workflows/desktop.yml` 在打 v* tag 时自动构建 Windows NSIS 安装包并上传 Release。构建需 Rust MSVC target、Node 20+、Python 3.9+、WebView2 Runtime。首次 `cargo install tauri-cli --version "^2"`。
 
+## 外部 Agent 配色
+
+- `tools/clastar_mcp.py` 继续以本机 stdio 对接 MCP 客户端；页面经回环动作队列交互。旧的索引、探测、方块渲染与图层接口不授权访问当前纹理。
+- `clastar_get_texture_context` / `clastar_preview_texture_variants` 需要用户显式配对工坊窗口和本机 MCP 进程。配对密钥由客户端环境传入，不写入页面存储，也不经自动端口探测发送。两个动作的请求和结果仅在内存中流转。
+- `mcp-texture-preview.js` 使用当前纹理编辑器的有界合成快照生成颜色映射候选，保留图集布局、透明度和纹理元数据。MCP 回包不携带源 PNG 或候选 PNG。候选只有用户打开临时画布并另存后才写入创作工作区。
+- 成品素材的旧复制工具需要配置 `CLASTAR_EXPORT_DIR`，默认不授权文件复制；即使授权也不覆盖已有文件，不参与工程会话写回。
+
 ## 模组纹理工作区
 
 - `mod-workspace.js` 管理目录授权、磁盘基线和本地草稿。IndexedDB 分开存目录绑定、轻量状态标记及画布文档；工程 PNG 按需读取，旧创作工作区仍使用原有存档，不迁移、不复制整个模组。

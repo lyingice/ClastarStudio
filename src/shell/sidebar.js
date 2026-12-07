@@ -248,6 +248,14 @@ function sidebarBindQuick(){
   bind('quickZip', sidebarQuickZip);
   bind('quickPack', sidebarQuickPack);
   bind('quickDshBridge', () => { closeDrawers(); if(typeof PWBridge !== 'undefined') PWBridge.openModal(); });
+  bind('quickMcpPreviews', () => { closeDrawers(); PWMcpTexturePreview.open(); });
+  document.addEventListener('pw-mcp-previews-change', () => {
+    const count = document.getElementById('quickMcpPreviewCount');
+    if(count){
+      const n = PWMcpTexturePreview.count();
+      count.textContent = n ? String(n) : '';
+    }
+  });
   bind('quickRecentAll', sidebarOpenRecentView);
   const recent = document.getElementById('quickRecent');
   if(recent){

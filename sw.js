@@ -1,5 +1,5 @@
 /* 像素工坊 PWA：离线缓存。发布新版本时把 CACHE 的版本号一起改掉。 */
-const CACHE = 'pixel-workshop-v1.1.4';
+const CACHE = 'pixel-workshop-v1.1.5';
 const ASSETS = [
   './src/vendor/three.min.js',
   './src/shell/structure-nbt.js',
@@ -39,6 +39,7 @@ const ASSETS = [
   './src/shell/updates.js',
   './src/shell/variants.js',
   './src/shell/recent-colors.js',
+  './src/shell/download-settings.js',
   './src/shell/editors.js',
   './src/shell/color-picker.js',
   './src/shell/recolor.js',
@@ -51,11 +52,13 @@ const ASSETS = [
   './src/shell/agent-project.js',
   './src/shell/agent-plugins.js',
   './src/shell/agent-ui.js',
+  './src/shell/mcp-texture-preview.js',
   './src/shell/dsh-bridge.js',
   './src/shell/tutorial.js',
   './src/shell/tutorial-render.js',
   './src/shell/sidebar.js',
   './styles/mod-workspace.css',
+  './styles/mcp-texture-preview.css',
   './src/shell/mod-workspace-fs.js',
   './src/shell/mod-workspace-ui.js',
   './src/shell/mod-workspace.js',
@@ -68,6 +71,8 @@ const ASSETS = [
   './plugins/gif-export/plugin.html',
   './plugins/block-library/manifest.json',
   './plugins/block-library/plugin.html',
+  './plugins/cover-outline/manifest.json',
+  './plugins/cover-outline/plugin.html',
   './integrations/blockbench/clastar-bridge.js',
   './manifest.json',
   './icon-192.png',

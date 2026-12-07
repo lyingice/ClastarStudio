@@ -1407,8 +1407,9 @@
           kind:'tool',
           icon:'ai',
           version:'0.1.0',
-          desc:'接入你的大模型 API key，用工具换色 / 出变种 / 画纹理 / 导出资源包',
+          desc:'可选内置聊天 · 接入模型后在工坊内换色、画纹理和管理作品',
           official:true,
+          defaultEnabled:!!readConfigRaw() || !!readKeyBlob(),
           open:() => open()
         });
       }

@@ -1,0 +1,1007 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>封面描边 · 像素工坊</title>
+<style>
+  :root{
+    color-scheme:dark;
+    scrollbar-color:#535353 #242424;
+    scrollbar-width:thin;
+    --bg:#1a1a1a;--bg2:#242424;--bg3:#303030;--panel:#2a2a2a;
+    --line:#101010;--line2:#1b1b1b;--txt:#f2f2f2;--muted:#9a9a9a;--dim:#7d7d7d;
+    --accent:#4c9a2a;--accent2:#6fc244;--accentd:#2f6b1a;--warn:#f0b35b;--bad:#d85b5b;
+    --mono:ui-monospace,Consolas,"Cascadia Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg);color:var(--txt);overflow:hidden;
+    font:12.5px/1.5 "Segoe UI",system-ui,-apple-system,"Microsoft YaHei","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  button,input,select{font:inherit;color:inherit}
+  button{cursor:pointer}
+  [hidden]{display:none!important}
+  .app{height:100%;display:flex;flex-direction:column}
+  .tb{flex:0 0 44px;display:flex;align-items:center;gap:9px;padding:0 10px;background:#262626;border-bottom:2px solid var(--line)}
+  .tb .logo{width:24px;height:24px;display:grid;place-items:center;background:var(--accentd);border:2px solid var(--line);color:#fff;font-weight:700;font-size:9px;letter-spacing:.4px}
+  .tb h1{margin:0;font-size:13px;letter-spacing:.4px;line-height:1.2}
+  .tb .sub{font-size:9px;letter-spacing:2px;color:var(--dim);margin-top:1px}
+  .tb-right{margin-left:auto;display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:flex-end}
+  .pill{font-size:9.5px;background:#2d2d2d;border:1px solid #151515;padding:2px 6px;color:#bdbdbd;white-space:nowrap}
+  .layout{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:8px;padding:8px;overflow:hidden}
+  .stage,.panel{min-width:0;background:var(--panel);border:2px solid #111;box-shadow:inset 0 1px 0 #ffffff0f}
+  .stage{display:flex;flex-direction:column;padding:9px;min-height:0}
+  .stage-head{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:7px}
+  .stage-head h2,.panel h2{margin:0;font-size:10.5px;letter-spacing:.9px;color:#ddd;display:flex;align-items:center;gap:6px}
+  .stage-head h2::before,.panel h2::before{content:'';width:4px;height:11px;background:var(--accent);flex:0 0 auto}
+  .buttons{display:flex;flex-wrap:wrap;gap:4px}
+  button{height:28px;padding:0 9px;background:#454545;border:2px solid var(--line);color:#eee;
+    display:inline-flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap;border-radius:0}
+  button:hover:not(:disabled){background:#545454}
+  button[aria-pressed=true]{background:#394632;border-color:var(--accent);color:#fff;box-shadow:inset 0 -2px 0 var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accentd);color:#fff;font-weight:600}
+  button.primary:hover:not(:disabled){background:var(--accent2)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .preview{position:relative;flex:1;min-height:240px;display:grid;place-items:center;border:2px solid var(--line);overflow:hidden;background:#1c1c1c}
+  .preview[data-checker=true]{background:repeating-conic-gradient(#2a2a2a 0% 25%,#202020 0% 50%) 50%/16px 16px}
+  .preview canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block;
+    max-width:calc(100% - 24px);max-height:calc(100% - 24px);width:auto;height:auto}
+  .drop{position:absolute;max-width:320px;display:grid;justify-items:center;gap:5px;text-align:center;color:var(--muted);
+    padding:18px 16px;background:#202020e8;border:2px dashed #555;margin:16px}
+  .drop svg{width:30px;height:30px;color:#9fc885}
+  .drop strong{color:var(--txt);font-size:13px}
+  .drop span{font-size:10px;line-height:1.6;color:#8d8d8d}
+  .preview.over{outline:2px solid var(--accent);outline-offset:-2px}
+  .meta{margin:7px 0 0;color:var(--dim);font-size:9.5px;font-variant-numeric:tabular-nums;min-height:14px;overflow-wrap:anywhere}
+  .sidebar{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin;scrollbar-color:#535353 #242424}
+  .panel{padding:9px;display:flex;flex-direction:column;gap:7px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;font-size:10.5px;color:#bdbdbd}
+  .row label{min-width:0}
+  .pick{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+    min-height:64px;padding:10px 8px;border:2px dashed #555;background:#232323;cursor:pointer;text-align:center;color:#bdbdbd}
+  .pick:hover{border-color:var(--accent);background:#262b22}
+  .pick:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
+  .pick b{font-size:11.5px;color:#eee;font-weight:600}
+  .pick span{font-size:9.5px;color:#8d8d8d}
+  .pick svg{width:22px;height:22px;color:#9fc885}
+  .pick input{display:none}
+  .pick.compact{min-height:42px;flex-direction:row;gap:6px;padding:6px 8px;font-size:10.5px}
+  .note{color:#8d8d8d;font-size:9.5px;line-height:1.65;margin:0;overflow-wrap:anywhere}
+  .file{margin-top:-2px}
+  input[type=number],select{height:27px;background:#202020;border:2px solid #111;color:#eee;padding:0 6px;outline:none;border-radius:0}
+  input[type=number]:focus,select:focus{border-color:var(--accent)}
+  input[type=number]{width:64px;text-align:right;font-variant-numeric:tabular-nums}
+  input[type=color]{width:46px;height:28px;background:#202020;border:2px solid #111;padding:2px;border-radius:0}
+  input[type=range]{width:100%;accent-color:var(--accent);margin:0}
+  details{border-top:1px solid #353535;padding-top:6px}
+  summary{cursor:pointer;font-size:10px;color:#bdbdbd}
+  summary:hover{color:#fff}
+  details .row{margin-top:5px}
+  .cut{border-top:1px solid #353535;padding-top:7px}
+  .status{margin:0;font-size:9.5px;line-height:1.6;color:#8d8d8d;overflow-wrap:anywhere}
+  .status[data-error=true]{color:#ff9a8a}
+  #downloadSticker,#downloadCover{width:100%}
+  @media(max-width:760px){
+    body{overflow:auto}
+    .app{height:auto;min-height:100%}
+    .layout{grid-template-columns:1fr;overflow:visible;flex:none}
+    .stage{min-height:0}
+    .preview{height:clamp(240px,50vh,480px);flex:none}
+    .sidebar{overflow:visible}
+    .tb-right .pill{display:none}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+<header class="tb">
+  <div class="logo" aria-hidden="true">CO</div>
+  <div><h1>封面描边</h1><div class="sub">COVER OUTLINE</div></div>
+  <div class="tb-right"><span class="pill">本机处理 · 不上传</span></div>
+</header>
+<main class="layout">
+  <section class="stage" aria-labelledby="previewTitle">
+    <div class="stage-head"><h2 id="previewTitle">预览</h2><div class="buttons" aria-label="预览模式"><button type="button" id="viewSticker" aria-pressed="true">透明贴纸</button><button type="button" id="viewCover" aria-pressed="false" disabled>封面合成</button><button type="button" id="viewOriginal" aria-pressed="false" disabled>看原图</button></div></div>
+    <div class="preview" id="dropZone" data-checker="true"><canvas id="preview" aria-label="物品及封面预览" hidden></canvas>
+      <div class="drop" id="empty">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m3 17 6-6 6 6m-2-2 3-3 5 5"/><circle cx="15.5" cy="8" r="1.5"/></svg>
+        <strong>拖入透明物品 PNG</strong><span>白边沿透明轮廓生成；不要把物品和底图合成后再导入。</span>
+      </div>
+    </div>
+    <p class="meta" id="dimensions">导入后可对比原图和描边效果。</p>
+  </section>
+  <div class="sidebar">
+    <section class="panel" aria-labelledby="inputTitle">
+      <h2 id="inputTitle">1 · 导入图片</h2>
+      <label class="pick"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 14V3m-4 4 4-4 4 4M3 12v5h14v-5"/></svg><b>选择物品 PNG</b><span>透明背景 · 本机读取</span><input id="subject" type="file" accept="image/png,.png"></label>
+      <span class="note file" id="subjectName">PNG 需有透明背景</span>
+      <button type="button" id="sample">试用示例物品</button>
+      <label class="pick compact"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="4" width="14" height="12"/><path d="m3 13 4-4 4 4m-1-1 2-2 4 4"/></svg><b>选择封面底图（可选）</b><input id="background" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg"></label>
+      <div class="row"><span class="note file" id="backgroundName">支持 PNG / JPEG</span><button type="button" id="clearBackground" hidden>移除</button></div>
+    </section>
+    <section class="panel" aria-labelledby="outlineTitle">
+      <h2 id="outlineTitle">2 · 调整白边</h2>
+      <div class="row"><label for="radiusNumber">边宽（处理像素）</label><input id="radiusNumber" type="number" min="1" max="64" value="12"></div>
+      <input id="radius" type="range" min="1" max="64" value="12" aria-label="白边粗细">
+      <div class="row"><label for="shape">边角</label><select id="shape"><option value="round">圆润</option><option value="pixel">像素直角</option></select></div>
+      <div class="row"><label for="ink">描边颜色</label><input id="ink" type="color" value="#ffffff"></div>
+      <details><summary>半透明杂点处理</summary><div class="row"><label for="threshold">成边阈值（Alpha）</label><input id="threshold" type="number" min="1" max="255" value="32"></div><p class="note">提高阈值可避免半透明阴影也长出白边，不会抹掉物品本身。</p></details>
+      <div class="cut" id="placement" hidden><div class="row"><label for="size">封面物品大小</label><output id="sizeValue" for="size">62%</output></div><input type="range" min="15" max="95" value="62" id="size" aria-label="封面物品大小"></div>
+      <p class="note">小尺寸图标会按整数倍放大，以保留像素边缘。</p>
+    </section>
+    <section class="panel" aria-labelledby="exportTitle">
+      <h2 id="exportTitle">3 · 导出 PNG</h2>
+      <button type="button" id="downloadSticker" class="primary" disabled>导出透明贴纸</button>
+      <button type="button" id="downloadCover" disabled>导出完整封面</button>
+      <p class="status" id="status" role="status" aria-live="polite">图片仅在本机处理，不上传。</p>
+    </section>
+  </div>
+</main>
+</div>
+<script id="cover-outline-core">
+/* ==== COVER_OUTLINE_CORE_BEGIN ==== */
+/*
+ * Cover-outline core (classic script, no import/export).
+ *
+ * Drop this whole block into the plugin's single-file HTML inside a <script>
+ * (or use the markers above/below for extraction). It publishes:
+ *
+ *   CoverOutline.render(rgba, width, height, options) -> { width, height, data }
+ *
+ * Input:
+ *   rgba    RGBA byte array, length === width * height * 4
+ *   width   source width,  1..4096
+ *   height  source height, 1..4096
+ *   options.radius    integer, 1..64 (source pixels)
+ *   options.shape     'round' (Euclidean, default) | 'pixel' (Chebyshev)
+ *   options.threshold integer, 0..255, default 0
+ *   options.color     [r,g,b] or [r,g,b,a], default [255,255,255]
+ *
+ * Result:
+ *   The source is placed at (radius, radius) on an expanded canvas of
+ *   (width + 2*radius) x (height + 2*radius), so the outline is never clipped.
+ *   Pixels outside the outline and without visible source pixels are fully
+ *   transparent. Threshold only decides which source pixels seed the outline;
+ *   every source pixel with alpha > 0 is still composited over the outline
+ *   using source-over, so original semi-transparent pixels are preserved.
+ *   Fully opaque source pixels keep their exact RGBA.
+ *
+ * Bounds:
+ *   source width/height <= 4096, source pixels <= 8Mi, output pixels <= 10Mi.
+ *   Time is O(output pixels); Euclidean mode uses one exact distance transform
+ *   (two 1-D passes), pixel mode uses two separable square dilations. There is
+ *   no per-radius iterative dilation.
+ *
+ * Errors are Error instances with a stable .code property.
+ */
+(function (root) {
+  'use strict';
+
+  var VERSION = '1.0.0';
+  var MAX_DIMENSION = 4096;
+  var MAX_SOURCE_PIXELS = 8 * 1024 * 1024;
+  var MAX_OUTPUT_PIXELS = 10 * 1024 * 1024;
+  var MIN_RADIUS = 1;
+  var MAX_RADIUS = 64;
+
+  var LIMITS = {
+    maxDimension: MAX_DIMENSION,
+    maxSourcePixels: MAX_SOURCE_PIXELS,
+    maxOutputPixels: MAX_OUTPUT_PIXELS,
+    minRadius: MIN_RADIUS,
+    maxRadius: MAX_RADIUS
+  };
+
+  var DEFAULTS = {
+    radius: 8,
+    shape: 'round',
+    threshold: 0,
+    color: [255, 255, 255]
+  };
+
+  if (typeof Object.freeze === 'function') {
+    Object.freeze(DEFAULTS.color);
+    Object.freeze(DEFAULTS);
+    Object.freeze(LIMITS);
+  }
+
+  function fail(code, message) {
+    var error = new Error(message);
+    error.name = 'CoverOutlineError';
+    error.code = code;
+    throw error;
+  }
+
+  function isInteger(value) {
+    return typeof value === 'number' && isFinite(value) && Math.floor(value) === value;
+  }
+
+  function checkDimension(name, value) {
+    if (!isInteger(value) || value < 1 || value > MAX_DIMENSION) {
+      fail(
+        name === 'width' ? 'INVALID_WIDTH' : 'INVALID_HEIGHT',
+        name + ' must be an integer from 1 to ' + MAX_DIMENSION
+      );
+    }
+  }
+
+  function checkRadius(radius) {
+    if (!isInteger(radius) || radius < MIN_RADIUS || radius > MAX_RADIUS) {
+      fail(
+        'INVALID_RADIUS',
+        'radius must be an integer from ' + MIN_RADIUS + ' to ' + MAX_RADIUS
+      );
+    }
+    return radius;
+  }
+
+  function checkThreshold(threshold) {
+    if (!isInteger(threshold) || threshold < 0 || threshold > 255) {
+      fail('INVALID_THRESHOLD', 'threshold must be an integer from 0 to 255');
+    }
+    return threshold;
+  }
+
+  function checkShape(shape) {
+    if (shape !== 'round' && shape !== 'pixel') {
+      fail('INVALID_SHAPE', "shape must be 'round' or 'pixel'");
+    }
+    return shape;
+  }
+
+  function colorChannel(value, name) {
+    if (typeof value !== 'number' || !isFinite(value)) {
+      fail('INVALID_COLOR', name + ' must be a number from 0 to 255');
+    }
+    var rounded = Math.round(value);
+    if (rounded < 0 || rounded > 255) {
+      fail('INVALID_COLOR', name + ' must be a number from 0 to 255');
+    }
+    return rounded;
+  }
+
+  function parseColor(value) {
+    if (value == null) {
+      fail('INVALID_COLOR', 'color must be [r,g,b], [r,g,b,a], or a hex string');
+    }
+
+    if (typeof value === 'string') {
+      var text = value.trim().toLowerCase();
+      if (text === 'white') return [255, 255, 255, 255];
+      if (text === 'black') return [0, 0, 0, 255];
+      if (text.charAt(0) !== '#') {
+        fail('INVALID_COLOR', 'color must be [r,g,b], [r,g,b,a], or a hex string');
+      }
+
+      var hex = text.slice(1);
+      if (!/^[0-9a-f]+$/.test(hex)) {
+        fail('INVALID_COLOR', 'color contains invalid hex digits');
+      }
+
+      if (hex.length === 3 || hex.length === 4) {
+        return [
+          parseInt(hex.charAt(0) + hex.charAt(0), 16),
+          parseInt(hex.charAt(1) + hex.charAt(1), 16),
+          parseInt(hex.charAt(2) + hex.charAt(2), 16),
+          hex.length === 4 ? parseInt(hex.charAt(3) + hex.charAt(3), 16) : 255
+        ];
+      }
+      if (hex.length === 6 || hex.length === 8) {
+        return [
+          parseInt(hex.slice(0, 2), 16),
+          parseInt(hex.slice(2, 4), 16),
+          parseInt(hex.slice(4, 6), 16),
+          hex.length === 8 ? parseInt(hex.slice(6, 8), 16) : 255
+        ];
+      }
+      fail('INVALID_COLOR', 'hex color must have 3, 4, 6, or 8 digits');
+    }
+
+    if (Array.isArray(value) || (typeof value === 'object' && typeof value.length === 'number')) {
+      if (value.length !== 3 && value.length !== 4) {
+        fail('INVALID_COLOR', 'color array must contain 3 or 4 channels');
+      }
+      return [
+        colorChannel(value[0], 'red'),
+        colorChannel(value[1], 'green'),
+        colorChannel(value[2], 'blue'),
+        value.length === 4 ? colorChannel(value[3], 'alpha') : 255
+      ];
+    }
+
+    if (typeof value === 'object') {
+      return [
+        colorChannel(value.r, 'red'),
+        colorChannel(value.g, 'green'),
+        colorChannel(value.b, 'blue'),
+        value.a == null ? 255 : colorChannel(value.a, 'alpha')
+      ];
+    }
+
+    fail('INVALID_COLOR', 'color must be [r,g,b], [r,g,b,a], or a hex string');
+  }
+
+  function readOptions(options) {
+    if (options == null) options = {};
+    if (typeof options !== 'object') {
+      fail('INVALID_OPTIONS', 'options must be an object');
+    }
+
+    return {
+      radius: checkRadius(options.radius === undefined ? DEFAULTS.radius : options.radius),
+      shape: checkShape(options.shape === undefined ? DEFAULTS.shape : options.shape),
+      threshold: checkThreshold(
+        options.threshold === undefined ? DEFAULTS.threshold : options.threshold
+      ),
+      color: parseColor(options.color === undefined ? DEFAULTS.color : options.color)
+    };
+  }
+
+  function checkInput(data, width, height) {
+    checkDimension('width', width);
+    checkDimension('height', height);
+
+    var total = width * height;
+    if (total > MAX_SOURCE_PIXELS) {
+      fail(
+        'LIMIT_SOURCE_PIXELS',
+        'source contains ' + total + ' pixels; limit is ' + MAX_SOURCE_PIXELS
+      );
+    }
+
+    if (!data || typeof data.length !== 'number' || typeof data === 'string') {
+      fail('INVALID_DATA', 'data must be an RGBA array-like with width * height * 4 bytes');
+    }
+    if (data.length !== total * 4) {
+      fail(
+        'INVALID_DATA',
+        'data length is ' + data.length + '; expected ' + (total * 4)
+      );
+    }
+  }
+
+  /*
+   * Exact 1-D squared-distance transform (Felzenszwalb-Huttenlocher).
+   * f[i] is the cost at i; d[i] = min_j ((i-j)^2 + f[j]), saturated at cap.
+   * Capping is safe because callers only compare distances <= radius^2 and
+   * cap is radius^2 + 1.
+   */
+  function distanceTransform1D(f, n, d, v, z, cap) {
+    var k = 0;
+    var q;
+    var s;
+    var fq;
+    var fv;
+
+    v[0] = 0;
+    z[0] = -Infinity;
+    z[1] = Infinity;
+
+    for (q = 1; q < n; q++) {
+      fq = f[q] + q * q;
+      while (true) {
+        fv = f[v[k]] + v[k] * v[k];
+        s = (fq - fv) / (2 * q - 2 * v[k]);
+        if (s > z[k]) break;
+        k--;
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = Infinity;
+    }
+
+    k = 0;
+    for (q = 0; q < n; q++) {
+      while (z[k + 1] < q) k++;
+      var distance = (q - v[k]) * (q - v[k]) + f[v[k]];
+      d[q] = distance > cap ? cap : distance;
+    }
+  }
+
+  /*
+   * Distance to the nearest source pixel whose alpha is above threshold.
+   * Pixels outside the source rectangle cannot be feature pixels, so distances
+   * naturally propagate into the added padding without clipping.
+   */
+  function buildDistanceMap(data, width, height, radius, threshold, outWidth, outHeight) {
+    var cap = radius * radius + 1;
+    var total = outWidth * outHeight;
+    var distance = new Uint16Array(total);
+    var x;
+    var y;
+    var base;
+    var sourceRow;
+    var sourceIndex;
+
+    distance.fill(cap);
+
+    for (y = 0; y < height; y++) {
+      sourceRow = y * width;
+      base = (y + radius) * outWidth + radius;
+      for (x = 0; x < width; x++) {
+        sourceIndex = (sourceRow + x) * 4 + 3;
+        if (data[sourceIndex] > threshold) {
+          distance[base + x] = 0;
+        }
+      }
+    }
+
+    var maxDim = outWidth > outHeight ? outWidth : outHeight;
+    var lineIn = new Uint16Array(maxDim);
+    var lineOut = new Uint16Array(maxDim);
+    var v = new Int32Array(maxDim);
+    var z = new Float64Array(maxDim + 1);
+
+    for (y = 0; y < outHeight; y++) {
+      base = y * outWidth;
+      for (x = 0; x < outWidth; x++) lineIn[x] = distance[base + x];
+      distanceTransform1D(lineIn, outWidth, lineOut, v, z, cap);
+      for (x = 0; x < outWidth; x++) distance[base + x] = lineOut[x];
+    }
+
+    for (x = 0; x < outWidth; x++) {
+      for (y = 0; y < outHeight; y++) lineIn[y] = distance[y * outWidth + x];
+      distanceTransform1D(lineIn, outHeight, lineOut, v, z, cap);
+      for (y = 0; y < outHeight; y++) distance[y * outWidth + x] = lineOut[y];
+    }
+
+    return distance;
+  }
+
+  /*
+   * Binary square dilation with radius r, done as two separable 1-D window
+   * passes. This is Chebyshev distance and yields hard/pixel corners.
+   */
+  function buildChebyshevMask(data, width, height, radius, threshold, outWidth, outHeight) {
+    var total = outWidth * outHeight;
+    var mask = new Uint8Array(total);
+    var temp = new Uint8Array(total);
+    var x;
+    var y;
+    var base;
+    var sourceRow;
+    var sourceIndex;
+    var count;
+    var limit;
+    var add;
+    var remove;
+
+    for (y = 0; y < height; y++) {
+      sourceRow = y * width;
+      base = (y + radius) * outWidth + radius;
+      for (x = 0; x < width; x++) {
+        sourceIndex = (sourceRow + x) * 4 + 3;
+        if (data[sourceIndex] > threshold) mask[base + x] = 1;
+      }
+    }
+
+    /* Horizontal window maximum. */
+    for (y = 0; y < outHeight; y++) {
+      base = y * outWidth;
+      count = 0;
+      limit = radius < outWidth - 1 ? radius : outWidth - 1;
+      for (x = 0; x <= limit; x++) count += mask[base + x];
+
+      for (x = 0; x < outWidth; x++) {
+        temp[base + x] = count > 0 ? 1 : 0;
+        add = x + radius + 1;
+        remove = x - radius;
+        if (add < outWidth) count += mask[base + add];
+        if (remove >= 0) count -= mask[base + remove];
+      }
+    }
+
+    /* Vertical window maximum, written back to mask. */
+    for (x = 0; x < outWidth; x++) {
+      count = 0;
+      limit = radius < outHeight - 1 ? radius : outHeight - 1;
+      for (y = 0; y <= limit; y++) count += temp[y * outWidth + x];
+
+      for (y = 0; y < outHeight; y++) {
+        mask[y * outWidth + x] = count > 0 ? 1 : 0;
+        add = y + radius + 1;
+        remove = y - radius;
+        if (add < outHeight) count += temp[add * outWidth + x];
+        if (remove >= 0) count -= temp[remove * outWidth + x];
+      }
+    }
+
+    return mask;
+  }
+
+  /*
+   * mask is either a Uint16 distance map (round) or a Uint8 binary map (pixel).
+   * The original source is copied at (radius, radius). Every source pixel with
+   * alpha > 0 is source-over composited on the outline. threshold only excludes
+   * low-alpha pixels from generating an outline; it never removes source pixels.
+   */
+  function compose(
+    data,
+    width,
+    height,
+    outWidth,
+    outHeight,
+    radius,
+    color,
+    mask,
+    maskIsDistance
+  ) {
+    var out = new Uint8ClampedArray(outWidth * outHeight * 4);
+    var distanceLimit = radius * radius;
+    var red = color[0];
+    var green = color[1];
+    var blue = color[2];
+    var alpha = color[3];
+    var outlineVisible = alpha !== 0;
+    var x;
+    var y;
+    var outIndex;
+    var sourceX;
+    var sourceY;
+    var sourceRow;
+    var sourceIndex;
+    var sourceAlpha;
+    var destAlpha;
+    var sourceWeight;
+    var destWeight;
+    var weightSum;
+
+    for (y = 0; y < outHeight; y++) {
+      sourceY = y - radius;
+      var rowIsInSource = sourceY >= 0 && sourceY < height;
+      sourceRow = sourceY * width;
+      outIndex = y * outWidth;
+
+      for (x = 0; x < outWidth; x++) {
+        var pixel = (outIndex + x) * 4;
+        var isOutline = maskIsDistance
+          ? mask[outIndex + x] <= distanceLimit
+          : mask[outIndex + x] !== 0;
+
+        if (outlineVisible && isOutline) {
+          out[pixel] = red;
+          out[pixel + 1] = green;
+          out[pixel + 2] = blue;
+          out[pixel + 3] = alpha;
+        }
+
+        if (!rowIsInSource) continue;
+        sourceX = x - radius;
+        if (sourceX < 0 || sourceX >= width) continue;
+
+        sourceIndex = (sourceRow + sourceX) * 4;
+        sourceAlpha = data[sourceIndex + 3];
+
+        /* Keep every visible source pixel; threshold only affects mask seeding. */
+        if (sourceAlpha === 0) continue;
+
+        /* Opaque source is preserved exactly and hides the outline. */
+        if (sourceAlpha === 255) {
+          out[pixel] = data[sourceIndex];
+          out[pixel + 1] = data[sourceIndex + 1];
+          out[pixel + 2] = data[sourceIndex + 2];
+          out[pixel + 3] = 255;
+          continue;
+        }
+
+        destAlpha = out[pixel + 3];
+
+        /* No outline behind this pixel: keep the original RGBA. */
+        if (destAlpha === 0) {
+          out[pixel] = data[sourceIndex];
+          out[pixel + 1] = data[sourceIndex + 1];
+          out[pixel + 2] = data[sourceIndex + 2];
+          out[pixel + 3] = sourceAlpha;
+          continue;
+        }
+
+        /* Source-over, integer weighted average (0..255 channels). */
+        sourceWeight = sourceAlpha * 255;
+        destWeight = destAlpha * (255 - sourceAlpha);
+        weightSum = sourceWeight + destWeight;
+
+        out[pixel] = (data[sourceIndex] * sourceWeight + out[pixel] * destWeight) / weightSum;
+        out[pixel + 1] =
+          (data[sourceIndex + 1] * sourceWeight + out[pixel + 1] * destWeight) / weightSum;
+        out[pixel + 2] =
+          (data[sourceIndex + 2] * sourceWeight + out[pixel + 2] * destWeight) / weightSum;
+        out[pixel + 3] = weightSum / 255;
+      }
+    }
+
+    return out;
+  }
+
+  function getOutputSize(width, height, radius) {
+    checkDimension('width', width);
+    checkDimension('height', height);
+    if (width * height > MAX_SOURCE_PIXELS) {
+      fail('LIMIT_SOURCE_PIXELS', 'source exceeds the ' + MAX_SOURCE_PIXELS + '-pixel limit');
+    }
+    checkRadius(radius);
+
+    var outWidth = width + radius * 2;
+    var outHeight = height + radius * 2;
+    var pixels = outWidth * outHeight;
+    if (pixels > MAX_OUTPUT_PIXELS) {
+      fail('LIMIT_OUTPUT_PIXELS', 'output exceeds the ' + MAX_OUTPUT_PIXELS + '-pixel limit');
+    }
+
+    return {
+      width: outWidth,
+      height: outHeight,
+      pixels: pixels,
+      offsetX: radius,
+      offsetY: radius
+    };
+  }
+
+  function render(data, width, height, options) {
+    var settings = readOptions(options);
+    checkInput(data, width, height);
+
+    var radius = settings.radius;
+    var outWidth = width + radius * 2;
+    var outHeight = height + radius * 2;
+    var outPixels = outWidth * outHeight;
+
+    if (outPixels > MAX_OUTPUT_PIXELS) {
+      fail('LIMIT_OUTPUT_PIXELS', 'output exceeds the ' + MAX_OUTPUT_PIXELS + '-pixel limit');
+    }
+
+    var mask;
+    var maskIsDistance;
+
+    if (settings.shape === 'round') {
+      mask = buildDistanceMap(
+        data,
+        width,
+        height,
+        radius,
+        settings.threshold,
+        outWidth,
+        outHeight
+      );
+      maskIsDistance = true;
+    } else {
+      mask = buildChebyshevMask(
+        data,
+        width,
+        height,
+        radius,
+        settings.threshold,
+        outWidth,
+        outHeight
+      );
+      maskIsDistance = false;
+    }
+
+    return {
+      width: outWidth,
+      height: outHeight,
+      data: compose(
+        data,
+        width,
+        height,
+        outWidth,
+        outHeight,
+        radius,
+        settings.color,
+        mask,
+        maskIsDistance
+      )
+    };
+  }
+
+  root.CoverOutline = {
+    VERSION: VERSION,
+    LIMITS: LIMITS,
+    DEFAULTS: DEFAULTS,
+    parseColor: parseColor,
+    getOutputSize: getOutputSize,
+    render: render
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : typeof self !== 'undefined' ? self : this);
+/* ==== COVER_OUTLINE_CORE_END ==== */
+</script>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const MAX_EDGE = 4096, MAX_PIXELS = 8 * 1024 * 1024, MAX_BYTES = 32 * 1024 * 1024;
+  const canvas = $('preview');
+  const zone = $('dropZone');
+  const status = $('status');
+  let subject = null, background = null, sticker = null, coverCanvas = null;
+  let view = 'sticker', original = false, timer = null, generation = 0;
+  let subjectLoad = 0, backgroundLoad = 0, exporting = false;
+  let requestId = 0;
+  const pendingDownloads = new Map();
+  window.addEventListener('message', event => {
+    if(event.source !== window.parent || event.data?.__pwPluginHost !== 1 || event.data.type !== 'api-result') return;
+    const reply = pendingDownloads.get(event.data.requestId);
+    if(!reply) return;
+    pendingDownloads.delete(event.data.requestId);
+    clearTimeout(reply.timer);
+    if(event.data.ok) reply.resolve();
+    else reply.reject(new Error(event.data.error || '工坊无法下载文件。'));
+  });
+
+  function setStatus(text = '', error = false){
+    status.textContent = text;
+    status.dataset.error = String(error);
+  }
+  function canvasOf(w, h){
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    return cv;
+  }
+  function intValue(id, fallback){
+    const input = $(id);
+    const n = input.valueAsNumber;
+    return Number.isFinite(n) ? Math.min(+input.max, Math.max(+input.min, Math.round(n))) : fallback;
+  }
+  function assertImageSize(w, h){
+    if(!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > MAX_EDGE || h > MAX_EDGE || w * h > MAX_PIXELS){
+      throw new Error('图片尺寸过大：单边上限 4096 px、总计 约 839 万像素。');
+    }
+  }
+  async function headerSize(file, pngOnly){
+    if(!file || file.size < 24 || file.size > MAX_BYTES) throw new Error('请选择有效图片，文件大小不能超过 32 MiB。');
+    const header = new DataView(await file.slice(0, 24).arrayBuffer());
+    if(header.getUint32(0) === 0x89504e47 && header.getUint32(4) === 0x0d0a1a0a && header.getUint32(8) === 13 && header.getUint32(12) === 0x49484452){
+      return {w:header.getUint32(16), h:header.getUint32(20), mime:'image/png'};
+    }
+    if(!pngOnly && header.getUint16(0) === 0xffd8){
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const data = new DataView(bytes.buffer);
+      for(let i = 2; i < bytes.length;){
+        if(bytes[i++] !== 0xff) break;
+        while(bytes[i] === 0xff) i++;
+        const marker = bytes[i++];
+        if(marker === 0xda || marker === 0xd9 || i + 2 > bytes.length) break;
+        if(marker >= 0xd0 && marker <= 0xd7 || marker === 0x01) continue;
+        const length = data.getUint16(i);
+        if(length < 2 || i + length > bytes.length) break;
+        if(length >= 8 && marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)){
+          return {w:data.getUint16(i + 5), h:data.getUint16(i + 3), mime:'image/jpeg'};
+        }
+        i += length;
+      }
+    }
+    throw new Error(pngOnly ? '物品只接受透明 PNG。' : '底图只接受有效的 PNG 或 JPEG。');
+  }
+  async function loadImage(file, pngOnly){
+    const {w, h, mime} = await headerSize(file, pngOnly);
+    assertImageSize(w, h);
+    const url = URL.createObjectURL(file.slice(0, file.size, mime));
+    try{
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      assertImageSize(image.naturalWidth, image.naturalHeight);
+      const cv = canvasOf(image.naturalWidth, image.naturalHeight);
+      cv.getContext('2d', {willReadFrequently:pngOnly}).drawImage(image, 0, 0);
+      return cv;
+    }catch(e){ throw new Error(e.message || '无法解码图片。'); }
+    finally{ URL.revokeObjectURL(url); }
+  }
+  function prepareSubject(source, name){
+    const {width:w, height:h} = source;
+    const pixels = source.getContext('2d', {willReadFrequently:true}).getImageData(0, 0, w, h).data;
+    let left = w, top = h, right = -1, bottom = -1;
+    const corners = [3, (w - 1) * 4 + 3, (h - 1) * w * 4 + 3, (w * h - 1) * 4 + 3];
+    for(let y = 0; y < h; y++) for(let x = 0; x < w; x++){
+      if(pixels[(y * w + x) * 4 + 3]){
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+    }
+    if(right < 0) throw new Error('图片完全透明，没有可描边的物品。');
+    const cw = right - left + 1, ch = bottom - top + 1;
+    const scale = Math.max(1, Math.ceil(320 / Math.max(cw, ch)));
+    const content = canvasOf(cw * scale, ch * scale);
+    const ctx = content.getContext('2d', {willReadFrequently:true});
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(source, left, top, cw, ch, 0, 0, content.width, content.height);
+    return {name, content, scale, opaque:corners.every(p => pixels[p] === 255) && !pixels.some((v, i) => i % 4 === 3 && v < 255),
+      data:ctx.getImageData(0, 0, content.width, content.height).data};
+  }
+  async function chooseFile(file, isSubject){
+    if(!file) return;
+    const revision = isSubject ? ++subjectLoad : ++backgroundLoad;
+    const isCurrent = () => revision === (isSubject ? subjectLoad : backgroundLoad);
+    setStatus(isSubject ? '正在打开物品…' : '正在打开底图…');
+    try{
+      const loaded = await loadImage(file, isSubject);
+      if(!isCurrent()) return;
+      if(isSubject){
+        const prepared = prepareSubject(loaded, file.name);
+        if(prepared.opaque) throw new Error('这张 PNG 没有透明背景，会描出一个矩形。请先从 PS、画世界 Pro 或其他工具导出透明物品图。');
+        subject = prepared;
+        $('subjectName').textContent = `${file.name} · ${loaded.width} × ${loaded.height}`;
+        original = false;
+        schedule();
+      }else{
+        background = {canvas:loaded, name:file.name};
+        $('backgroundName').textContent = `${file.name} · ${loaded.width} × ${loaded.height}`;
+        view = 'cover';
+        render();
+        setStatus(subject ? '' : '底图已就绪，再导入透明物品 PNG。');
+      }
+    }catch(err){ if(isCurrent()) setStatus(err.message, true); }
+  }
+  function showExample(){
+    ++subjectLoad;
+    const icon = canvasOf(48, 48);
+    const ctx = icon.getContext('2d');
+    function polygon(color, points){
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.moveTo(...points[0]);
+      points.slice(1).forEach(p => ctx.lineTo(...p));
+      ctx.closePath(); ctx.fill();
+    }
+    polygon('#778b81', [[4,14],[24,3],[44,14],[44,34],[24,45],[4,34]]);
+    polygon('#52635e', [[4,14],[24,25],[24,45],[4,34]]);
+    polygon('#33443f', [[44,14],[24,25],[24,45],[44,34]]);
+    polygon('#b2b9a0', [[4,24],[24,35],[24,39],[4,28]]);
+    polygon('#7b937e', [[44,24],[24,35],[24,39],[44,28]]);
+    polygon('#4e6461', [[10,14],[24,6],[38,14],[24,22]]);
+    polygon('#243b38', [[15,14],[24,9],[33,14],[24,19]]);
+    subject = prepareSubject(icon, '示例方块.png');
+    $('subjectName').textContent = '示例方块 · 可随时替换为自己的物品';
+    original = false;
+    schedule();
+  }
+  function outlineSettings(){
+    const hex = $('ink').value.slice(1);
+    return {radius:intValue('radiusNumber', 12), shape:$('shape').value, threshold:intValue('threshold', 32),
+      color:[0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16))};
+  }
+  function schedule(){
+    if(!subject) return;
+    const revision = ++generation;
+    clearTimeout(timer);
+    sticker = null; coverCanvas = null;
+    updateControls();
+    setStatus('正在生成描边…');
+    timer = setTimeout(() => {
+      try{
+        const options = outlineSettings();
+        sticker = createSticker(subject, options);
+        if(revision !== generation) return;
+        render();
+        setStatus('可导出 PNG；不会改动源文件。');
+      }catch(err){
+        if(revision !== generation) return;
+        sticker = null; render(); setStatus(err.message || '无法生成描边。', true);
+      }
+    }, 85);
+  }
+  function stickerOriginal(){
+    const out = canvasOf(sticker.width, sticker.height);
+    const x = Math.floor((out.width - subject.content.width) / 2);
+    const y = Math.floor((out.height - subject.content.height) / 2);
+    out.getContext('2d').drawImage(subject.content, x, y);
+    return out;
+  }
+  function paintCover(item){
+    const bg = background.canvas;
+    const out = canvasOf(bg.width, bg.height);
+    const ctx = out.getContext('2d');
+    ctx.drawImage(bg, 0, 0);
+    if(item){
+      const ratio = intValue('size', 62) / 100 * Math.min(bg.width / item.width, bg.height / item.height);
+      const w = Math.max(1, Math.round(item.width * ratio)), h = Math.max(1, Math.round(item.height * ratio));
+      ctx.imageSmoothingEnabled = subject.scale === 1;
+      ctx.drawImage(item, Math.round((out.width - w) / 2), Math.round((out.height - h) / 2), w, h);
+    }
+    return out;
+  }
+  function render(){
+    const display = view === 'cover' && background ? paintCover(sticker && original ? stickerOriginal() : sticker)
+      : sticker ? (original ? stickerOriginal() : sticker) : null;
+    coverCanvas = view === 'cover' && display && sticker && !original ? display : null;
+    canvas.hidden = !display;
+    $('empty').hidden = !!display;
+    zone.dataset.checker = String(view !== 'cover');
+    if(display){
+      canvas.width = display.width; canvas.height = display.height;
+      canvas.getContext('2d').drawImage(display, 0, 0);
+      $('dimensions').textContent = `${display.width} × ${display.height} px` + (view === 'cover' ? ' · 封面尺寸沿用底图' : ' · 自动留出描边空间' + (subject.scale > 1 ? ` · 物品 ${subject.scale} 倍整数放大` : ''));
+    }else $('dimensions').textContent = '导入后可对比原图和描边效果。';
+    updateControls();
+  }
+  function updateControls(){
+    $('viewSticker').setAttribute('aria-pressed', String(view === 'sticker'));
+    $('viewCover').setAttribute('aria-pressed', String(view === 'cover'));
+    $('viewCover').disabled = !background;
+    $('viewOriginal').setAttribute('aria-pressed', String(original));
+    $('viewOriginal').disabled = !sticker;
+    $('downloadSticker').disabled = !sticker || exporting;
+    $('downloadCover').disabled = !sticker || !background || exporting;
+    $('clearBackground').hidden = !background;
+    $('placement').hidden = !background;
+  }
+  async function save(onCover){
+    if(!sticker || exporting || (onCover && !background)) return;
+    const out = onCover ? coverCanvas || paintCover(sticker) : sticker;
+    const stem = subject.name.replace(/\.[^.]*$/, '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
+    const name = (stem || '物品') + (onCover ? '-封面.png' : '-描边.png');
+    exporting = true; updateControls();
+    try{
+      if(window.parent !== window){
+        const dataURL = out.toDataURL('image/png');
+        if(dataURL === 'data:,') throw new Error('PNG 编码失败。');
+        await new Promise((resolve, reject) => {
+          const id = ++requestId;
+          const timer = setTimeout(() => {
+            pendingDownloads.delete(id);
+            reject(new Error('工坊未响应下载请求。'));
+          }, 8000);
+          pendingDownloads.set(id, {resolve, reject, timer});
+          window.parent.postMessage({__pwPluginHost:1, pluginId:'cover-outline', type:'api', requestId:id,
+            method:'download', params:{mime:'image/png', filename:name, base64:dataURL.split(',', 2)[1]}}, '*');
+        });
+      }else{
+        const blob = await new Promise(resolve => out.toBlob(resolve, 'image/png'));
+        if(!blob) throw new Error('PNG 编码失败。');
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = name;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
+      setStatus('已导出：' + name + '。可在设置 → 下载位置查看保存目录。');
+      const button = onCover ? $('downloadCover') : $('downloadSticker');
+      const label = button.textContent;
+      button.textContent = '已导出 ✓';
+      setTimeout(() => { button.textContent = label; }, 1800);
+    }catch(err){ setStatus(err.message || '导出失败。', true); }
+    finally{ exporting = false; updateControls(); }
+  }
+  $('subject').addEventListener('change', e => { const file = e.target.files[0]; e.target.value = ''; chooseFile(file, true); });
+  $('background').addEventListener('change', e => { const file = e.target.files[0]; e.target.value = ''; chooseFile(file, false); });
+  $('clearBackground').addEventListener('click', () => {
+    ++backgroundLoad; background = null; coverCanvas = null; view = 'sticker';
+    $('backgroundName').textContent = '支持 PNG / JPEG'; render();
+  });
+  $('sample').addEventListener('click', showExample);
+  $('viewSticker').addEventListener('click', () => { view = 'sticker'; render(); });
+  $('viewCover').addEventListener('click', () => { if(background){ view = 'cover'; render(); } });
+  $('viewOriginal').addEventListener('click', () => { original = !original; render(); });
+  $('radius').addEventListener('input', e => { $('radiusNumber').value = e.target.value; schedule(); });
+  $('radiusNumber').addEventListener('change', () => { $('radiusNumber').value = $('radius').value = intValue('radiusNumber', 12); schedule(); });
+  $('threshold').addEventListener('change', () => { $('threshold').value = intValue('threshold', 32); schedule(); });
+  $('shape').addEventListener('change', schedule);
+  $('ink').addEventListener('input', schedule);
+  $('size').addEventListener('input', e => { $('sizeValue').value = e.target.value + '%'; if(view === 'cover') render(); });
+  $('downloadSticker').addEventListener('click', () => save(false));
+  $('downloadCover').addEventListener('click', () => save(true));
+  zone.addEventListener('dragover', e => {
+    if(!Array.from(e.dataTransfer.types).includes('Files')) return;
+    e.preventDefault(); zone.classList.add('over');
+  });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault(); zone.classList.remove('over');
+    if(e.dataTransfer.files.length !== 1){ setStatus('每次拖入一张透明物品 PNG；底图用右侧按钮选择。', true); return; }
+    chooseFile(e.dataTransfer.files[0], true);
+  });
+  function createSticker(item, options){
+    const out = CoverOutline.render(item.data, item.content.width, item.content.height, options);
+    const cv = canvasOf(out.width, out.height);
+    cv.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
+    return cv;
+  }
+})();
+</script>
+</body>
+</html>

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
+use crate::download_settings;
 use crate::local_packs;
 use crate::mod_workspace::{self, Action, ApiError, Workspace};
 
@@ -27,6 +28,7 @@ const ALLOWED_HOSTS: &[&str] = &[
     "::1",
 ];
 const LOOPBACK: &[&str] = &["localhost", "127.0.0.1", "::1"];
+const MAX_DOWNLOAD_SETTINGS_BODY: usize = 16 * 1024;
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const RATE_LIMIT: usize = 120;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
@@ -54,18 +56,27 @@ fn bind_loopback_listener() -> Result<TcpListener, std::io::Error> {
     TcpListener::bind("127.0.0.1:0")
 }
 
+enum FolderPicker {
+    ModWorkspace,
+    DownloadSettings,
+}
+
+type FolderPickRequest = (FolderPicker, tiny_http::Request);
+
 pub fn start(
     dist: PathBuf,
     app_data_dir: PathBuf,
+    download_settings: Arc<download_settings::Store>,
 ) -> Result<(u16, String, std::thread::JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>> {
     let listener = bind_loopback_listener()?;
-    start_with_listener(listener, dist, app_data_dir)
+    start_with_listener(listener, dist, app_data_dir, download_settings)
 }
 
 pub(crate) fn start_with_listener(
     listener: TcpListener,
     dist: PathBuf,
     app_data_dir: PathBuf,
+    download_settings: Arc<download_settings::Store>,
 ) -> Result<(u16, String, std::thread::JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>> {
     let port = listener.local_addr()?.port();
     let server = Server::from_listener(listener, None)?;
@@ -82,13 +93,21 @@ pub(crate) fn start_with_listener(
 
     // 原生文件夹选择器在独立线程中串行执行；请求通过 channel 交给它，
     // tiny_http 的接收循环不会因为对话框打开而停摆。
-    let (pick_tx, pick_rx) = std::sync::mpsc::channel::<tiny_http::Request>();
+    let (pick_tx, pick_rx) = std::sync::mpsc::channel::<FolderPickRequest>();
     let pick_workspace = Arc::clone(&workspace);
     std::thread::Builder::new()
         .name("clastar-mod-picker".to_string())
         .spawn(move || {
-            while let Ok(req) = pick_rx.recv() {
-                let (status, body) = match pick_workspace.pick() {
+            while let Ok((picker, req)) = pick_rx.recv() {
+                let result = match picker {
+                    FolderPicker::ModWorkspace => pick_workspace.pick(),
+                    FolderPicker::DownloadSettings => {
+                        mod_workspace::pick_native_folder("选择下载保存文件夹").map(|folder| {
+                            serde_json::json!({"folder": folder.map(|p| p.to_string_lossy().into_owned())})
+                        })
+                    }
+                };
+                let (status, body) = match result {
                     Ok(value) => (200, value),
                     Err(err) => (err.status, err.body()),
                 };
@@ -123,6 +142,16 @@ pub(crate) fn start_with_listener(
                     405,
                     &serde_json::json!({"error": "不支持的请求方法"}),
                 ));
+            } else if path == "/api/download-settings" || path == "/api/download-settings/pick-folder" {
+                handle_download_settings(
+                    req,
+                    &path,
+                    &download_settings,
+                    &pick_tx,
+                    &expected_host,
+                    &expected_origin,
+                    &session_for_api,
+                );
             } else if path == "/api/local-packs" || path.starts_with("/api/local-packs/") {
                 local_packs::handle(
                     req,
@@ -297,7 +326,7 @@ fn mod_workspace_health(
 fn mod_workspace_action(
     mut req: tiny_http::Request,
     workspace: Arc<Workspace>,
-    pick_tx: &std::sync::mpsc::Sender<tiny_http::Request>,
+    pick_tx: &std::sync::mpsc::Sender<FolderPickRequest>,
     expected_host: &str,
     expected_origin: &str,
     session_token: &str,
@@ -350,14 +379,7 @@ fn mod_workspace_action(
     };
 
     if matches!(action, Action::Pick) {
-        // 原生选择器在专用线程运行；这里只投递，不阻塞 tiny_http 循环。
-        if let Err(err) = pick_tx.send(req) {
-            let req = err.0;
-            let _ = req.respond(json_response(
-                500,
-                &serde_json::json!({"error": "系统文件夹选择器不可用，请重启应用"}),
-            ));
-        }
+        enqueue_folder_picker(req, FolderPicker::ModWorkspace, pick_tx);
         return;
     }
 
@@ -366,6 +388,84 @@ fn mod_workspace_action(
         Err(err) => (err.status, err.body()),
     };
     let _ = req.respond(json_response(status, &body));
+}
+
+fn enqueue_folder_picker(
+    req: tiny_http::Request,
+    picker: FolderPicker,
+    pick_tx: &std::sync::mpsc::Sender<FolderPickRequest>,
+) {
+    // 原生选择器在专用线程运行；这里只投递，不阻塞 tiny_http 循环。
+    if let Err(err) = pick_tx.send((picker, req)) {
+        let (_, req) = err.0;
+        let _ = req.respond(json_response(
+            500,
+            &serde_json::json!({"error": "系统文件夹选择器不可用，请重启应用"}),
+        ));
+    }
+}
+
+fn handle_download_settings(
+    mut req: tiny_http::Request,
+    path: &str,
+    store: &download_settings::Store,
+    pick_tx: &std::sync::mpsc::Sender<FolderPickRequest>,
+    expected_host: &str,
+    expected_origin: &str,
+    session_token: &str,
+) {
+    let security = if req.method() == &Method::Get {
+        check_api_get_security(&req, expected_host, expected_origin, session_token)
+    } else {
+        check_api_security(&req, expected_host, expected_origin, session_token, true)
+    };
+    if let Err(err) = security {
+        let _ = req.respond(json_response(err.status, &err.body()));
+        return;
+    }
+
+    let result = match (path, req.method()) {
+        ("/api/download-settings", Method::Get) => Ok(store.snapshot()),
+        ("/api/download-settings", Method::Put) => put_download_settings(&mut req, store),
+        ("/api/download-settings/pick-folder", Method::Post) => {
+            enqueue_folder_picker(req, FolderPicker::DownloadSettings, pick_tx);
+            return;
+        }
+        _ => Err(ApiError::new(405, "不支持的请求方法")),
+    };
+    let (status, body) = match result {
+        Ok(settings) => (200, serde_json::json!({
+            "mode": settings.mode,
+            "folder": settings.folder,
+            "defaultFolder": download_settings::downloads_dir().to_string_lossy(),
+        })),
+        Err(err) => (err.status, err.body()),
+    };
+    let _ = req.respond(json_response(status, &body));
+}
+
+fn put_download_settings(
+    req: &mut tiny_http::Request,
+    store: &download_settings::Store,
+) -> Result<download_settings::DownloadSettings, ApiError> {
+    if !has_json_content_type(req) {
+        return Err(ApiError::new(415, "Content-Type 必须是 application/json"));
+    }
+    if req.body_length().is_some_and(|len| len > MAX_DOWNLOAD_SETTINGS_BODY) {
+        return Err(ApiError::new(413, "请求体超过大小上限"));
+    }
+    let mut raw = Vec::new();
+    req.as_reader()
+        .take(MAX_DOWNLOAD_SETTINGS_BODY as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| ApiError::new(400, "无法读取下载设置请求体"))?;
+    if raw.len() > MAX_DOWNLOAD_SETTINGS_BODY {
+        return Err(ApiError::new(413, "请求体超过大小上限"));
+    }
+    let settings: download_settings::DownloadSettings = serde_json::from_slice(&raw)
+        .map_err(|_| ApiError::new(400, "请求体必须包含字符串 mode 和 folder"))?;
+    store.update(&settings.mode, &settings.folder)
+        .map_err(|err| ApiError::new(400, err))
 }
 
 /// 回环端口本身不足以区分「应用窗口」和「普通网页/本地进程」。
@@ -1325,6 +1425,51 @@ mod http_tests {
     }
 
     #[test]
+    fn http_download_settings() {
+        let app_data = temp_dir("download-settings");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let store = Arc::new(download_settings::Store::new(app_data.clone()));
+        let (port, token, _handle) =
+            start_with_listener(listener, temp_dir("dist"), app_data.clone(), store).unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+        let url = format!("{origin}/api/download-settings");
+        assert_eq!(status(ureq::get(&url).call()), 401);
+        let body = ureq::get(&url)
+            .set("X-Clastar-Session", &token)
+            .call()
+            .unwrap()
+            .into_json::<serde_json::Value>()
+            .unwrap();
+        assert_eq!(body["mode"], "auto");
+        assert_eq!(body["folder"], "");
+        assert!(body["defaultFolder"].is_string());
+        assert_eq!(status(ureq::post(&format!("{url}/pick-folder"))
+            .set("Origin", &origin)
+            .call()), 401);
+
+        let put = || ureq::put(&url)
+            .set("Origin", &origin)
+            .set("X-Clastar-Session", &token);
+        assert_eq!(status(put().set("Content-Type", "text/plain").send_string("{}")), 415);
+        let json_put = || put().set("Content-Type", "application/json");
+        assert_eq!(status(json_put().send_string(&" ".repeat(MAX_DOWNLOAD_SETTINGS_BODY + 1))), 413);
+        assert_eq!(status(json_put().send_string(r#"{"mode":"auto","folder":"relative"}"#)), 400);
+        let folder = app_data.to_string_lossy();
+        let body = json_put()
+            .send_json(serde_json::json!({"mode": "ask", "folder": folder}))
+            .unwrap()
+            .into_json::<serde_json::Value>()
+            .unwrap();
+        assert_eq!(body["mode"], "ask");
+        assert_eq!(body["folder"], folder.as_ref());
+        let reloaded = download_settings::Store::new(app_data.clone());
+        assert_eq!(reloaded.snapshot().mode, "ask");
+        reloaded.update("auto", &folder).unwrap();
+        fs::write(app_data.join("export.png"), b"existing").unwrap();
+        assert_eq!(reloaded.resolve(Path::new("export (1).png")), Some(app_data.join("export (1).png")));
+    }
+
+    #[test]
     fn http_health_and_session_gate() {
         let dist = temp_dir("dist");
         fs::write(
@@ -1334,7 +1479,8 @@ mod http_tests {
         .unwrap();
         let app_data = temp_dir("data");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let (port, token, _handle) = start_with_listener(listener, dist, app_data).unwrap();
+        let settings = Arc::new(download_settings::Store::new(app_data.clone()));
+        let (port, token, _handle) = start_with_listener(listener, dist, app_data, settings).unwrap();
         let base = format!("http://127.0.0.1:{port}");
         let origin = format!("http://127.0.0.1:{port}");
 

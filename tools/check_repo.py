@@ -44,6 +44,8 @@ required = [
     "plugins/gif-export/plugin.html",
     "plugins/block-library/manifest.json",
     "plugins/block-library/plugin.html",
+    "plugins/cover-outline/manifest.json",
+    "plugins/cover-outline/plugin.html",
     "styles/shell.css", "icon-192.png", "icon-512.png",
 ]
 for rel in required:

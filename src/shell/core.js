@@ -43,7 +43,7 @@ function paintIcons(root){
 /* ============================================================
    数据
    ============================================================ */
-const APP_VERSION = '1.1.4';
+const APP_VERSION = '1.1.5';
 const THEMES = [
   {id:'grass',    name:'草原绿',  c:['#4c9a2a','#6fc244','#2f6b1a']},
   {id:'diamond',  name:'钻石蓝',  c:['#2fa8c9','#5fd2ee','#186f88']},
@@ -127,6 +127,7 @@ function newTab(kind, title, payload){
 function activateTab(id){
   const t = S.tabs.find(x => x.id === id);
   if(!t) return;
+  if(S.active !== id && typeof PWMcpTexturePreview !== 'undefined') PWMcpTexturePreview.revoke();
   S.active = id; S.sel = null;
   if(isTextureEditor(t.kind)) S.lastEditor = id;
   syncNav();
@@ -164,6 +165,7 @@ function closeTab(id, force){
   if(target._pane) target._pane.remove();
   S.tabs.splice(i, 1);
   if(wasActive){
+    if(typeof PWMcpTexturePreview !== 'undefined') PWMcpTexturePreview.revoke();
     const next = S.tabs[i] || S.tabs[i-1] || null;
     S.active = next ? next.id : null;
   }

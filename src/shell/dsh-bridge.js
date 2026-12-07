@@ -10,19 +10,17 @@ const PWBridge = (() => {
   const LS_LAST = 'pw_dsh_last_sync';
   const BRIDGE_SCHEMA = 'clastar.dsh.asset-index/v1';
 
-  /* ── 只读动作通道 ────────────────────────────────────────────
-     纯静态站没有后端，页面自己也开不了 HTTP 服务，所以由
-     tools/clastar_mcp.py 在本机回环地址上开一个队列端点：
-       本页 ──GET  /api/dsh/queue/pending ──▶ 取任务
-       本页 ──POST /api/dsh/queue/reply   ──▶ 回结果
-     这里只实现三个只读动作：probe / render_block / get_layers。
-     不实现任何写操作（改像素、改卡片、导出）。 */
+  /* MCP 通过本机回环队列和页面通信。旧只读动作可以自动连接；
+     当前纹理与配色候选使用单独的手动配对，不接受旧通道的调用。 */
   const LS_QUEUE_PORT = 'pw_dsh_queue_port';
   const LS_QUEUE_AUTO = 'pw_dsh_queue_auto';
   const QUEUE_PORTS = [8765, 8766, 8767, 8768, 8769, 8770, 8771, 8772, 8773, 8774];
   const QUEUE_PROTOCOL = 'clastar.dsh.action/v1';
   const QUEUE_POLL_WAIT = 1500;
   const QUEUE_OPS = ['probe', 'render_block', 'get_layers'];
+  const TEXTURE_OPS = new Set(['get_texture_context', 'preview_texture_variants']);
+  let textureConnection = null;
+  let textureError = '';
   const channel = {
     running: false,
     endpoint: '',
@@ -458,7 +456,7 @@ const PWBridge = (() => {
 
     const index = {
       schema: BRIDGE_SCHEMA,
-      appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '1.1.4',
+      appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '1.1.5',
       generatedAt: new Date().toISOString(),
       namespace: ns,
       activeWorkspaceId: activeWs ? activeWs.id : null,
@@ -612,23 +610,28 @@ const PWBridge = (() => {
     return Object.assign(zipRes, { index: snapshot.index });
   }
 
-  function mcpConfigSnippet(){
+  function mcpConfigSnippet(options = {}){
+    const env = {
+      CLASTAR_DSH_BRIDGE_DIR: '~/.clastar-studio/dsh-bridge',
+      CLASTAR_DSH_QUEUE_PORT: String(options.port || 8765)
+    };
+    if(options.key){
+      env.CLASTAR_MCP_PAIRING_KEY = options.key;
+      env.CLASTAR_DSH_QUEUE_PORTS = '1';
+    }
     return JSON.stringify({
       mcpServers: {
         'clastar-studio-assets': {
           command: 'python',
           args: ['tools/clastar_mcp.py'],
-          env: {
-            CLASTAR_DSH_BRIDGE_DIR: '~/.clastar-studio/dsh-bridge',
-            CLASTAR_DSH_QUEUE_PORT: '8765'
-          }
+          env
         }
       }
     }, null, 2);
   }
 
   /* ============================================================
-     只读动作通道：端口发现 / 轮询 / 三个只读 handler
+     MCP 动作通道
      ============================================================ */
   function sleep(ms){ return new Promise(r => setTimeout(r, Math.max(0, ms | 0))); }
 
@@ -668,6 +671,145 @@ const PWBridge = (() => {
       return data;
     }finally{
       if(timer) clearTimeout(timer);
+    }
+  }
+
+  const PAIR_KEY = /^[A-Za-z0-9_-]{32,128}$/;
+  function randomHex(bytes){
+    return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), n => n.toString(16).padStart(2, '0')).join('');
+  }
+  function pairingPort(value){
+    const text = String(value || '').trim();
+    const port = Number(text);
+    if(!/^\d{1,5}$/.test(text) || port < 1 || port > 65535) throw mkErr('E_PORT', '请输入实际 MCP 队列端口（1–65535）');
+    return port;
+  }
+
+  function announceTextureState(){
+    refreshTextureControls();
+    document.dispatchEvent(new Event('pw-mcp-texture-channel-change'));
+  }
+  function disconnectTexture(reason = ''){
+    const conn = textureConnection;
+    textureConnection = null;
+    textureError = reason;
+    if(conn){
+      conn.controller.abort();
+      PWMcpTexturePreview.revoke();
+      if(conn.ready && !reason){
+        const release = {...conn, controller:new AbortController()};
+        // 主动断开立即撤销本地快照，通知服务端释放窗口；失败时租约会自动到期。
+        textureRequest(release, 'hello?release=1', null, 2500)
+          .catch(() => {}).finally(() => { release.key = ''; });
+      }
+      conn.key = '';
+    }
+    announceTextureState();
+  }
+  async function textureRequest(conn, path, opts, timeoutMs){
+    const ctrl = new AbortController();
+    const signal = conn.controller.signal;
+    if(signal.aborted) throw mkErr('E_DISCONNECTED', '纹理配对已断开');
+    const abort = () => ctrl.abort();
+    signal.addEventListener('abort', abort, {once:true});
+    const timer = setTimeout(abort, timeoutMs);
+    try{
+      const res = await fetch(conn.base + '/api/dsh/queue/' + path, {
+        ...opts, cache:'no-store', credentials:'omit', mode:'cors', redirect:'error', signal:ctrl.signal,
+        headers:{...opts?.headers, 'X-Clastar-MCP-Key':conn.key, 'X-Clastar-MCP-Client':conn.client}
+      });
+      if(!res.ok){
+        const detail = await res.json().catch(() => null);
+        if(res.status === 409){
+          if(detail?.code === 'E_JOB_EXPIRED') throw mkErr(detail.code, '纹理任务已超时');
+          if(detail?.code === 'E_PAIR_LEASE_CONFLICT') throw mkErr(detail.code, '另一个像素工坊窗口正在使用纹理配对，先断开它，或稍后重试。');
+          if(detail?.code === 'E_INSTANCE_MISMATCH') throw mkErr(detail.code, 'MCP 服务已重启，请重新配对。');
+          throw mkErr('E_HTTP_409', '纹理配对已失效，请重新配对。');
+        }
+        const message = res.status === 401 || res.status === 403 ? '配对被拒绝：请检查密钥和页面来源。'
+          : '本地 MCP 队列返回 HTTP ' + res.status;
+        throw mkErr('E_HTTP_' + res.status, message);
+      }
+      return await res.json();
+    }finally{
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+  async function connectTexture(portValue, keyValue){
+    if(textureConnection) return;
+    const port = pairingPort(portValue);
+    const key = String(keyValue || '').trim();
+    if(!PAIR_KEY.test(key)) throw mkErr('E_KEY', '请输入 MCP 配置中的配对密钥（32–128 位字母、数字、短横线或下划线）');
+    const conn = {port, base:queueBaseFor(port), key, client:randomHex(16), controller:new AbortController(), ready:false};
+    textureConnection = conn;
+    textureError = '';
+    announceTextureState();
+    try{
+      // 先做无密钥能力检查；密钥只发给用户指定端口，不跟随重定向。
+      const endpoint = conn.base + '/api/dsh/queue/hello';
+      const info = await fetchJson(endpoint, {redirect:'error'}, 2500);
+      if(textureConnection !== conn) return;
+      if(!info?.ok || info.server !== 'clastar-dsh-queue' || info.protocol !== QUEUE_PROTOCOL ||
+        info.texturePairing !== true || typeof info.instanceId !== 'string' || !/^[a-f0-9]{32}$/.test(info.instanceId)){
+        throw mkErr('E_PAIRING', '该端口的 MCP 服务没有启用纹理配对');
+      }
+      const hello = await textureRequest(conn, 'hello', null, 3500);
+      if(textureConnection !== conn) return;
+      if(!hello?.ok || hello.server !== info.server || hello.protocol !== QUEUE_PROTOCOL ||
+        hello.texturePairing !== true || hello.paired !== true || info.instanceId !== hello.instanceId){
+        throw mkErr('E_PAIRING', '无法确认配对服务，或者 MCP 服务已重启。');
+      }
+      conn.instanceId = hello.instanceId;
+      conn.ready = true;
+      announceTextureState();
+      pollTextureLoop(conn);
+      toast('已配对外部 Agent · 可读取当前纹理并生成候选');
+    }catch(err){
+      if(textureConnection !== conn) return;
+      disconnectTexture(err.code ? err.message : '连不上指定端口的本地 MCP 服务；请确认客户端已启动它。');
+    }
+  }
+
+  async function pollTextureLoop(conn){
+    try{
+      while(textureConnection === conn){
+        const payload = await textureRequest(conn, 'pending?scope=texture&wait=' + QUEUE_POLL_WAIT, null, QUEUE_POLL_WAIT + 4000);
+        if(textureConnection !== conn) return;
+        if(payload?.instanceId !== conn.instanceId){
+          throw mkErr('E_INSTANCE', 'MCP 服务已重启，请重新配对。');
+        }
+        if(!payload.ok || payload.protocol !== QUEUE_PROTOCOL || payload.paired !== true || payload.scope !== 'texture' || !Array.isArray(payload.jobs)){
+          throw mkErr('E_PAIRING', 'MCP 纹理通道响应无效，请重新配对。');
+        }
+        const jobs = payload.jobs;
+        for(const job of jobs){
+          if(textureConnection !== conn) return;
+          if(!job?.id || !TEXTURE_OPS.has(job.op)) continue;
+          const started = Date.now();
+          let reply;
+          try{
+            const result = await (job.op === 'get_texture_context'
+              ? PWMcpTexturePreview.context()
+              : PWMcpTexturePreview.preview(job.args));
+            reply = {ok:true, result};
+          }catch(err){
+            reply = {ok:false, code:err.code || 'E_TEXTURE', error:err.message || '纹理操作失败'};
+          }
+          if(textureConnection !== conn) return;
+          try{
+            await textureRequest(conn, 'reply', {
+              method:'POST', headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({...reply, id:job.id, protocol:QUEUE_PROTOCOL, instanceId:conn.instanceId, durationMs:Date.now() - started})
+            }, 8000);
+          }catch(err){
+            if(err.code !== 'E_JOB_EXPIRED') throw err;
+          }
+        }
+        if(!jobs.length) await sleep(120);
+      }
+    }catch(err){
+      if(textureConnection === conn) disconnectTexture(err.code ? err.message : '纹理通道连接中断，请重新配对。');
     }
   }
 
@@ -1370,6 +1512,25 @@ const PWBridge = (() => {
     };
   }
 
+  function refreshTextureControls(){
+    const conn = textureConnection;
+    const indicator = document.getElementById('quickMcpStatus');
+    if(indicator) indicator.textContent = conn?.ready ? '共享中' : '';
+    const shortcut = document.getElementById('btnMcpSharing');
+    if(shortcut){
+      shortcut.hidden = !conn?.ready;
+      shortcut.onclick = openModal;
+    }
+    const box = document.getElementById('dshTexturePairing');
+    if(!box) return;
+    const state = box.querySelector('#dshTextureState');
+    state.textContent = textureError || (conn?.ready ? '已配对 · 127.0.0.1:' + conn.port
+      : conn ? '正在验证配对…' : '未配对 · 外部 Agent 不能读取当前纹理');
+    const toggle = box.querySelector('#dshTextureToggle');
+    toggle.textContent = conn ? '断开纹理配对' : '配对当前窗口';
+    for(const control of box.querySelectorAll('input, #dshTextureConfig')) control.disabled = !!conn;
+  }
+
   async function openModal(){
     const old = document.getElementById('dshBridgeModal');
     if(old) old.remove();
@@ -1378,11 +1539,28 @@ const PWBridge = (() => {
     mask.id = 'dshBridgeModal';
     const ns = getNamespace();
     mask.innerHTML =
-      '<div class="pack-dlg" role="dialog" aria-label="DSH 资产索引与 MCP 桥接" style="width:min(640px,95vw)">' +
-        '<div class="pack-head"><div><h3>DSH 资产索引与 MCP 桥接</h3>' +
-          '<p>把工作区定稿纹理、方块材质、动画与模型索引给 AI / DSH，避免幻觉路径或重绘资产</p></div>' +
+      '<div class="pack-dlg" role="dialog" aria-label="外部 Agent / MCP" style="width:min(640px,95vw)">' +
+        '<div class="pack-head"><div><h3>外部 Agent / MCP</h3>' +
+          '<p>为当前纹理生成配色候选，或向 DSH / MCP 交付已定稿的素材。</p></div>' +
           '<button class="pack-x" data-close title="关闭">✕</button></div>' +
         '<div class="pack-body">' +
+          '<section id="dshTexturePairing" class="pack-preview" style="margin-bottom:10px">' +
+            '<div class="pack-preview-head">当前纹理与配色候选</div>' +
+            '<div style="padding:8px 10px">' +
+              '<p class="pack-note">仅配对的本地服务可读取当前画布的尺寸、动画信息和颜色。候选不改原图，不写回模组。</p>' +
+              '<div class="pack-grid" style="margin:8px 0">' +
+                '<label>MCP 队列端口<input id="dshTexturePort" type="number" inputmode="numeric" min="1" max="65535" value="' + (textureConnection?.port || savedQueuePort() || 8765) + '"></label>' +
+                '<label>配对密钥<input id="dshTextureKey" type="password" maxlength="128" autocomplete="off" spellcheck="false" placeholder="填写密钥，或复制配置生成"></label>' +
+              '</div>' +
+              '<p class="pack-note" role="status" id="dshTextureState"></p>' +
+              '<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px">' +
+                '<button class="btn sm" id="dshTextureConfig" type="button">复制配对配置</button>' +
+                '<button class="btn sm pri" id="dshTextureToggle" type="button">配对当前窗口</button>' +
+                '<button class="btn sm" id="dshTexturePreviews" type="button">查看配色候选</button>' +
+              '</div>' +
+              '<p class="pack-note" style="margin-top:6px">先复制配置并让客户端启动 MCP，再点击配对。密钥不存入工坊；刷新后需重新配对。</p>' +
+            '</div>' +
+          '</section>' +
           '<div class="dsh-status" id="dshStatusBox">正在检测本地 DSH 桥接服务…</div>' +
           '<div id="dshQueueBox" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12px">' +
             '<span id="dshQueueState">AI 只读动作通道：未启用</span>' +
@@ -1421,6 +1599,27 @@ const PWBridge = (() => {
     const listEl = mask.querySelector('#dshAssetList');
     const countTag = mask.querySelector('#dshCountTag');
     const statusBox = mask.querySelector('#dshStatusBox');
+    const portInput = mask.querySelector('#dshTexturePort');
+    const keyInput = mask.querySelector('#dshTextureKey');
+    mask.querySelector('#dshTextureConfig').onclick = async () => {
+      try{
+        const port = pairingPort(portInput.value);
+        if(!keyInput.value) keyInput.value = randomHex(32);
+        const key = keyInput.value.trim();
+        if(!PAIR_KEY.test(key)) throw mkErr('E_KEY', '配对密钥格式不正确');
+        const cfg = mcpConfigSnippet({port, key});
+        if(await copyText(cfg)) toast('已复制带配对密钥的 MCP 配置，请仅粘贴到本机客户端配置。');
+        else openTextPreview('本机 MCP 配对配置（含密钥）', cfg);
+      }catch(err){ toast(err.message); }
+    };
+    mask.querySelector('#dshTextureToggle').onclick = async () => {
+      if(textureConnection){ disconnectTexture(); return; }
+      try{ await connectTexture(portInput.value, keyInput.value); }
+      catch(err){ toast(err.message); }
+      if(textureConnection?.ready) keyInput.value = '';
+    };
+    mask.querySelector('#dshTexturePreviews').onclick = () => { close(); PWMcpTexturePreview.open(); };
+    refreshTextureControls();
 
     let curSnap = null;
     async function refreshPreview(){

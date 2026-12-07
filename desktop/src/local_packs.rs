@@ -973,7 +973,13 @@ mod tests {
         let dist = temp_dir("dist");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let (port, token, _handle) =
-            crate::server::start_with_listener(listener, dist, app_data.to_path_buf()).unwrap();
+            crate::server::start_with_listener(
+                listener,
+                dist,
+                app_data.to_path_buf(),
+                std::sync::Arc::new(crate::download_settings::Store::new(app_data.to_path_buf())),
+            )
+            .unwrap();
         (format!("http://127.0.0.1:{port}"), token)
     }
 

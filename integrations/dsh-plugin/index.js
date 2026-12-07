@@ -8,6 +8,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { copyEntryToExport, resolveExportRoot } from './copy-policy.js'
 
 export const name = 'clastar-assets'
 export const inject = ['tools', 'commands']
@@ -104,6 +105,7 @@ function resolveEntry(data, bridgeDir, { ref = "", id = "", name = "" } = {}) {
 
 export function apply(ctx, config = {}) {
   const bridgeDir = resolveBridgeDir(config)
+  const exportRootState = resolveExportRoot(config)
   const attachments = ctx.get?.("attachments")
   const registered = []
 
@@ -205,16 +207,19 @@ export function apply(ctx, config = {}) {
 
   registered.push(ctx.tools.register(defineTool({
     name: "clastar_copy_asset_to_mod_dir",
-    description: "将像素工坊导出的真实 PNG / .png.mcmeta / .bbmodel 文件直接复制到目标模组资源根目录下，避免手动或 AI 重写纹理。",
+    description: "将像素工坊导出的真实 PNG / .png.mcmeta / .bbmodel 文件复制到 CLASTAR_EXPORT_DIR 授权导出根内的绝对目录。已存在文件永不覆盖；未配置导出根时拒绝复制。",
     parameters: {
       ref: { type: "string", description: "资产或模型句柄" },
       id: { type: "string", description: "资产或模型 ID" },
       name: { type: "string", description: "资产或模型名称" },
-      target_dir: { type: "string", required: true, description: "目标模组资源根目录（如 src/main/resources 或资源包根目录）" },
-      overwrite: { type: "boolean", description: "目标已存在时是否覆盖，默认 true" },
+      target_dir: { type: "string", required: true, description: "授权导出根内的绝对目标目录（根本身或其子目录）" },
+      overwrite: { type: "boolean", description: "兼容参数，已忽略：已存在文件永不覆盖" },
     },
     output: { schema: { type: "object", additionalProperties: true }, render: (_a, v) => textBlocks(v) },
     async execute(args = {}) {
+      if (!exportRootState.ok) {
+        return { ok: false, code: exportRootState.code, error: exportRootState.error }
+      }
       let snap
       try {
         snap = readIndex(bridgeDir)
@@ -222,28 +227,15 @@ export function apply(ctx, config = {}) {
         return { ok: false, error: "读取索引失败: " + (err?.message || err), bridgeDir }
       }
       if (!snap.exists || !snap.data) return { ok: false, error: "尚未找到像素工坊索引", bridgeDir }
-      const targetRoot = path.resolve(String(args.target_dir || "").trim())
-      if (!String(args.target_dir || "").trim()) return { ok: false, error: "缺少 target_dir 参数" }
       const hit = resolveEntry(snap.data, bridgeDir, args)
       if (!hit) return { ok: false, error: "未匹配到指定资产或模型" }
-
-      const overwrite = args.overwrite !== false
-      const candidates = hit.item.resolvedFiles || hit.item.resolvedParts || (hit.item.absPath ? [hit.item] : [])
-      const copied = []
-      for (const c of candidates) {
-        const rel = safeRelPath(c.relPath || c.path || "")
-        if (!rel || !c.absPath || !fs.existsSync(c.absPath)) continue
-        const dest = path.resolve(targetRoot, rel)
-        if (!isInsideDir(targetRoot, dest)) return { ok: false, error: "非法目标路径: " + rel }
-        if (fs.existsSync(dest) && !overwrite) {
-          copied.push({ relPath: rel, destPath: dest, skipped: true })
-          continue
-        }
-        fs.mkdirSync(path.dirname(dest), { recursive: true })
-        fs.copyFileSync(c.absPath, dest)
-        copied.push({ relPath: rel, destPath: dest, skipped: false })
-      }
-      return { ok: true, ref: hit.item.ref, targetDir: targetRoot, copied }
+      return copyEntryToExport({
+        bridgeDir,
+        entry: hit.item,
+        exportRoot: exportRootState.root,
+        targetDir: args.target_dir,
+        overwrite: args.overwrite,
+      })
     },
   })))
 

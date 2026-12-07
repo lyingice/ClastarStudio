@@ -1027,7 +1027,7 @@
   }
 
   function settingsRowHTML(){
-    return `<div class="opt" data-set="agent"><div class="oi">${ico('ai', 16)}</div><div class="ot"><b>AI 助手</b><span>接入大模型 API key · 工具化纹理创作</span><i class="ost">配置模型 / 密钥 ›</i></div></div>`;
+    return `<div class="opt" data-set="agent"><div class="oi">${ico('ai', 16)}</div><div class="ot"><b>内置 AI 助手</b><span>可选聊天 · 配置自己的模型服务</span><i class="ost">配置模型 / 密钥 ›</i></div></div>`;
   }
 
   function appendNode(view, node){

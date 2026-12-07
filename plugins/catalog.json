@@ -21,6 +21,13 @@
       "icon": "grid",
       "description": "读取本地原版资源或导入的 jar / ZIP，自动还原成等距 3D 方块，多选后导入工作区作为可编辑的方块卡片。",
       "source": "plugins/block-library/manifest.json"
+    },
+    {
+      "id": "cover-outline",
+      "name": "封面描边",
+      "icon": "brush",
+      "description": "给透明物品 PNG 加白边，可导出透明贴纸或放到自选底图上生成完整封面。",
+      "source": "plugins/cover-outline/manifest.json"
     }
   ]
 }

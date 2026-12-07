@@ -230,7 +230,7 @@ impl Workspace {
         }
         let _busy = BusyGuard(&self.picker_busy);
 
-        let picked = native_pick_folder()?;
+        let picked = pick_native_folder("选择模组资源根目录（需直接包含 assets 文件夹）")?;
         let Some(path) = picked else {
             return Ok(json!({ "root": Value::Null }));
         };
@@ -651,7 +651,7 @@ pub fn set_owner_hwnd(raw: isize) {
 }
 
 /// Tauri `initialization_script` 内容：只在可信顶级窗口中保留 token，
-/// 并仅为同源的模组工作区与本地素材库请求附加 `X-Clastar-Session`。
+/// 并仅为同源的模组工作区、本地素材库与下载设置请求附加 `X-Clastar-Session`。
 ///
 /// token 位于 IIFE 闭包内，不挂到 `window`，不进入 URL/cookie/历史。
 /// fetch 与 XMLHttpRequest 都被透明包装；其他请求原样放行。
@@ -672,7 +672,9 @@ pub fn session_initialization_script(token: &str, origin: &str) -> String {
         (path === "/api/mod-workspace" ||
          path === "/api/mod-workspace/health" ||
          path === "/api/local-packs" ||
-         path.indexOf("/api/local-packs/") === 0);
+         path.indexOf("/api/local-packs/") === 0 ||
+         path === "/api/download-settings" ||
+         path.indexOf("/api/download-settings/") === 0);
     } catch (_) {
       return false;
     }
@@ -728,7 +730,7 @@ pub fn session_initialization_script(token: &str, origin: &str) -> String {
 }
 
 #[cfg(windows)]
-fn owner_hwnd() -> Option<windows::Win32::Foundation::HWND> {
+pub(crate) fn owner_hwnd() -> Option<windows::Win32::Foundation::HWND> {
     let raw = OWNER_HWND.load(Ordering::SeqCst);
     if raw == 0 {
         None
@@ -740,7 +742,7 @@ fn owner_hwnd() -> Option<windows::Win32::Foundation::HWND> {
 }
 
 #[cfg(windows)]
-fn native_pick_folder() -> Result<Option<PathBuf>, ApiError> {
+pub(crate) fn pick_native_folder(title: &str) -> Result<Option<PathBuf>, ApiError> {
     use windows::core::{HRESULT, HSTRING};
     use windows::Win32::Foundation::ERROR_CANCELLED;
     use windows::Win32::System::Com::{
@@ -781,7 +783,7 @@ fn native_pick_folder() -> Result<Option<PathBuf>, ApiError> {
             .SetOptions(options)
             .map_err(|_| internal("无法配置系统文件夹选择器"))?;
 
-        let title = HSTRING::from("选择模组资源根目录（需直接包含 assets 文件夹）");
+        let title = HSTRING::from(title);
         let _ = dialog.SetTitle(&title);
         let ok_label = HSTRING::from("选择此文件夹");
         let _ = dialog.SetOkButtonLabel(&ok_label);
@@ -828,7 +830,7 @@ fn native_pick_folder() -> Result<Option<PathBuf>, ApiError> {
 }
 
 #[cfg(not(windows))]
-fn native_pick_folder() -> Result<Option<PathBuf>, ApiError> {
+pub(crate) fn pick_native_folder(_title: &str) -> Result<Option<PathBuf>, ApiError> {
     Err(ApiError::new(501, "当前平台不支持系统原生文件夹选择器"))
 }
 

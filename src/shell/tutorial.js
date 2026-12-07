@@ -16,9 +16,9 @@ const PWTutorial = (() => {
           action: { id: 'home', label: '回到首页' },
           summary: '像素工坊采用「左导航 + 中画布 + 右快捷」三栏架构；点击内容会以独立标签页打开，切换标签不会丢失未保存的编辑进度。',
           steps: [
-            '<b>左侧导航栏</b>：分为「工作区」（你的各个模组/项目）、「工具」（色彩拓展 / 变种工坊 / 素材库 / 模型库 / AI 助手）与「库」（最近打开 / 回收站）。',
+            '<b>左侧导航栏</b>：分为「工作区」（你的各个模组/项目）、「工具」（色彩拓展 / 变种工坊 / 素材库 / 模型库等）与「库」（最近打开 / 回收站）。',
             '<b>中间标签页</b>：顶部标签栏可同时开多张贴图、方块或工具页；标签名称带圆点提示代表有未保存修改；点 <code>+</code> 可新建内容。',
-            '<b>右侧快捷栏</b>：把常用的「新建内容 / 导入 PNG / 导入 ZIP / 导出资源包 / DSH 资产索引」收在手边，并显示当前工作区统计与最近打开记录。',
+            '<b>右侧快捷栏</b>：把常用的「新建内容 / 导入 PNG / 导入 ZIP / 导出资源包 / 外部 Agent / MCP」收在手边，并显示当前工作区统计与最近打开记录。',
             '<b>折叠与调整宽度</b>：拖动左右栏边缘分割条可调宽度，双击分割条重置；进入编辑器时右侧快捷栏会自动收起以腾出画布空间。'
           ],
           keys: [
@@ -291,16 +291,27 @@ const PWTutorial = (() => {
     },
     {
       id: 'ai_dsh',
-      title: 'AI 助手与 DSH 联动',
-      subtitle: '配置内置大模型助手直接作画/换色，并通过 DSH 资产索引把真实贴图与模型零幻觉交给 DSH。',
+      title: '外部 Agent、MCP 与 DSH',
+      subtitle: '将跨工具任务交给外部 Agent，在像素工坊查看候选并决定如何保存。',
       cards: [
+        {
+          title: '为当前纹理生成配色候选',
+          badge: 'MCP',
+          action: { id: 'dsh', label: '打开外部 Agent / MCP' },
+          summary: '外部客户端给出配色，像素工坊本地生成预览；不修改原稿，也不能写回模组。',
+          steps: [
+            '点击 <b>复制配对配置</b>，把脚本路径换成源码中 <code>tools/clastar_mcp.py</code> 的绝对路径，在本机 MCP 客户端启动服务。',
+            '用同一密钥与队列端口点 <b>配对当前窗口</b>，打开要处理的画布，让 Agent 读取当前纹理并生成候选。',
+            '点右侧快捷栏的 <b>配色候选</b>（或画布右下角的候选按钮）并排查看原图和候选首帧。打开满意的临时副本后，在画布选 <b>保存为新卡片</b> 才会入库。'
+          ]
+        },
         {
           title: '内置 AI 助手（接入你的 API Key 或本地模型）',
           badge: 'AI 协作',
           action: { id: 'agent', label: '打开 AI 助手' },
           summary: '支持 OpenAI 兼容、DeepSeek、Moonshot、智谱 GLM、硅基流动、百炼、Claude、Gemini 以及 Ollama / LM Studio 本地模型。',
           steps: [
-            '点左侧「工具 → <b>＋ AI 助手</b>」进入对话页，先点「配置」选择服务商、填入 API Key 与模型名（Key 只存在本机，通过同源代理 <code>/api/llm</code> 转发避免跨域）。',
+            '在「设置 → 工具与扩展」开启 <b>AI 助手</b>，再从左侧工具栏打开聊天。点「配置」选择服务商、填入 API Key 与模型名。',
             '在聊天框直接提需求（如「帮我查看当前工作区贴图颜色并做一套蓝水晶换色变种」），AI 可自动调用查看纹理、分析配色、换色、生成变种、像素绘制与构建模型等工具。',
             '涉及修改/新建作品的操作会弹出 <b>同意门控卡片</b>，确认后才会真正写入你的工作区。'
           ]
@@ -308,13 +319,13 @@ const PWTutorial = (() => {
         {
           title: 'DSH 资产索引与 MCP 桥接（消除 AI 幻觉路径）',
           badge: 'DSH 联动',
-          action: { id: 'dsh', label: '打开 DSH 资产索引' },
-          summary: '在像素工坊画好定稿后同步到 DSH 索引，DSH 右侧栏就会出现「像素工坊」面板，可直接插图引用与复制实文件到模组工程。',
+          action: { id: 'dsh', label: '打开外部 Agent / MCP' },
+          summary: '在像素工坊画好定稿后同步到 DSH 索引，DSH 右侧栏就会出现「像素工坊」面板，可插入资产引用或复制到授权的导出目录。',
           steps: [
-            '在像素工坊把贴图、动画或模型定稿保存后，点击右侧快捷栏 <b>DSH 资产索引</b>。',
+            '在像素工坊把贴图、动画或模型定稿保存后，点击右侧快捷栏 <b>外部 Agent / MCP</b>。',
             '把「默认命名空间」改成你的真实英文 Mod ID（如 <code>mymod</code>，避免中文工作区名被清洗成数字），选择索引范围后点绿色 <b>同步到 DSH 索引</b>（写入 <code>~/.clastar-studio/dsh-bridge/</code>）。',
             '切换到 <b>DSH（DeepSeek Harness）</b> 右侧栏的 <b>「像素工坊」</b> 标签页，即可看到像素缩略图与 <code>clastar:&lt;类型&gt;:&lt;命名空间&gt;:&lt;名称&gt;</code> 句柄。',
-            '点击 <b>插入</b> 把 <code>[clastar:...]</code> 放入对话，告诉 DSH「把该资产接入我的模组并复制到 <code>src/main/resources</code>」，AI 会通过 <code>clastar_list_assets / clastar_get_asset / clastar_copy_asset_to_mod_dir</code> 精准读取并落盘真实文件。',
+            '点击 <b>插入</b> 把 <code>[clastar:...]</code> 放入对话。需要复制实文件时，由你先配置专用的 <code>CLASTAR_EXPORT_DIR</code>；复制不覆盖文件，不可将模组资源根作为导出目录。',
             '如需接入 Cursor / Claude Desktop 等其他支持 MCP 的客户端，在像素工坊桥接弹窗点击 <b>复制 MCP 配置</b>（运行 <code>tools/clastar_mcp.py</code>）即可。',
             '如果客户端报「找不到 <code>tools/clastar_mcp.py</code>」，说明它的工作目录不是像素工坊根目录：把配置里的 <code>args</code> 换成该脚本的<b>绝对路径</b>，并确认 <code>CLASTAR_DSH_BRIDGE_DIR</code> 与实际写入的桥接目录一致（Windows 上是 <code>%USERPROFILE%\.clastar-studio\dsh-bridge</code>）。'
           ]
@@ -397,11 +408,11 @@ const PWTutorial = (() => {
       ]
     },
     {
-      title: '5. AI 助手与 DSH / Blockbench 联动',
+      title: '5. 外部 Agent 配色与 DSH 资产索引',
       target: '#quickDshBridge',
-      body: '<p>在像素工坊定稿后，可直接把资产交给 AI 或 DSH：</p><ul><li>点左侧 <code>＋ AI 助手</code> 可接入你自己的大模型帮忙调色、画图。</li><li>点右侧 <code>DSH 资产索引</code> 改好英文命名空间并同步，即可在 DSH 右侧栏直接插入 <code>[clastar:...]</code> 引用，不再怕 AI 瞎编路径！</li></ul>',
+      body: '<ul><li>在右侧 <b>外部 Agent / MCP</b> 配对本机客户端。让 Agent 提议配色，再从 <b>配色候选</b> 打开临时画布；只有手动另存才会入库。</li><li>成品可用同一入口同步到 DSH。在工坊设置英文命名空间后，即可在 DSH 插入对应的 <code>[clastar:...]</code> 引用。</li><li>需要工坊内的聊天时，可在「设置 → 工具与扩展」启用内置助手。</li></ul>',
       actions: [
-        { id: 'tour_dsh', label: '打开 DSH 资产索引', fn: () => runAction('dsh') },
+        { id: 'tour_dsh', label: '打开外部 Agent / MCP', fn: () => runAction('dsh') },
         { id: 'tour_manual', label: '打开全功能详细教程', pri: true, fn: () => { stopTour(); openManual(); } }
       ]
     }

@@ -1,0 +1,21 @@
+{
+  "id": "cover-outline",
+  "name": "封面描边",
+  "version": "0.1.4",
+  "apiVersion": 1,
+  "description": "把透明物品 PNG 加上白色外描边，可单独导出透明贴纸，也可叠到背景上生成封面。",
+  "author": "ClastarStudio",
+  "official": true,
+  "icon": "brush",
+  "permissions": ["download"],
+  "tools": [
+    {
+      "id": "cover-outline",
+      "name": "封面描边",
+      "title": "封面描边",
+      "icon": "brush",
+      "description": "透明 PNG 外描边与封面合成"
+    }
+  ],
+  "entry": "plugin.html"
+}

@@ -65,7 +65,7 @@ const PWExtensions = (() => {
   function isEnabled(id){
     const d = find(id);
     if(!d) return true;
-    return enabled[id] !== false;
+    return Object.hasOwn(enabled, id) ? enabled[id] !== false : d.defaultEnabled !== false;
   }
   function list(kind){
     return defs.filter(d => !kind || d.kind === kind);

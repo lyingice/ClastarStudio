@@ -384,7 +384,11 @@
   .opt .ot b{display:block;font-size:12.5px;font-weight:600;color:#f0f0f0}
   .opt .ot span{display:block;font-size:11px;color:#949494;margin-top:1px}
   .opt.set-recent{cursor:default}
-  .opt.set-recent select{max-width:48%;min-height:32px;padding:4px;color:var(--fg,#eee);background:#2b2b2b;border:2px solid #101010;font:inherit}
+  .opt.set-download{cursor:default}
+  .opt.set-recent select,.opt.set-download select{max-width:48%;min-height:32px;padding:4px;color:var(--fg,#eee);background:#2b2b2b;border:2px solid #101010;font:inherit}
+  .set-download-detail{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 4px 56px}
+  .set-download-detail input{flex:1 1 160px;min-width:0;height:32px;padding:0 6px;color:var(--fg,#eee);background:#2b2b2b;border:2px solid #101010;font:inherit}
+  .set-download-hint{font-size:11px;color:#949494;margin:0 0 8px 56px;overflow-wrap:anywhere}
   .checkline{display:flex;align-items:center;gap:9px;font-size:12px;color:#c2c2c2;margin-top:4px;cursor:pointer}
   .checkline input{appearance:none;width:16px;height:16px;background:#2b2b2b;border:2px solid #101010;
     box-shadow:inset 0 0 0 2px #151515;position:relative;cursor:pointer}

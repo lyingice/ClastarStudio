@@ -4,11 +4,14 @@
 // 不修改 src/ 下任何网页代码。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod download_settings;
 mod local_packs;
 mod mod_workspace;
 mod server;
 
 use tauri::Manager;
+use tauri::webview::DownloadEvent;
+use std::sync::Arc;
 
 fn main() {
     tauri::Builder::default()
@@ -44,8 +47,10 @@ fn main() {
                     })
                 });
 
+            let download_settings = Arc::new(download_settings::Store::new(app_data_dir.clone()));
             let (port, session_token, _handle) =
-                server::start(dist, app_data_dir).expect("failed to start local server");
+                server::start(dist, app_data_dir, Arc::clone(&download_settings))
+                    .expect("failed to start local server");
             // 同源 URL 不变；token 只通过 initialization_script 注入可信顶级窗口，
             // 不进入 URL、cookie、历史或页面全局变量。
             let origin = format!("http://127.0.0.1:{}", port);
@@ -61,6 +66,19 @@ fn main() {
             .inner_size(1280.0, 800.0)
             .min_inner_size(900.0, 600.0)
             .disable_drag_drop_handler()
+            .on_download(move |_webview, event| {
+                match event {
+                    DownloadEvent::Requested { destination, .. } => {
+                        let Some(path) = download_settings.resolve(destination) else {
+                            return false;
+                        };
+                        *destination = path;
+                    }
+                    DownloadEvent::Finished { .. } => {}
+                    _ => {}
+                }
+                true
+            })
             .initialization_script(init_script)
             // 禁止导航到回环服务以外的任何地址，避免应用窗口变成通用浏览器。
             // 普通 http/https 外链交给系统默认浏览器，不放进授权窗口。

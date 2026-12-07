@@ -29,7 +29,7 @@ jobs:
 
       - name: Compile Python entry points
         run: |
-          python -m py_compile serve.py tools/check_repo.py tools/launch_kiosk.py tools/prepare_local_assets.py tools/build_create_pack.py tools/build_vanilla_pack.py
+          python -m py_compile serve.py tools/check_repo.py tools/launch_kiosk.py tools/prepare_local_assets.py tools/build_create_pack.py tools/build_vanilla_pack.py tools/clastar_mcp.py
 
       - name: Validate static repository
         run: python tools/check_repo.py
@@ -59,8 +59,13 @@ jobs:
         run: |
           node tools/test_smoke.mjs
           node --test tools/test_mod_workspace_fs.mjs plugins/block-library/block-library.test.mjs
-          node --test tools/test_pack_convert.mjs tools/test_local_packs.mjs
+          node --test tools/test_pack_convert.mjs tools/test_local_packs.mjs tools/test_cover_outline.mjs
           node --test tools/test_recent_colors.mjs tools/test_canvas_palette.mjs tools/test_mod_workspace_home.mjs tools/test_temporary_assets.mjs
+
+      - name: Test external Agent pairing, previews and safe export
+        run: |
+          node --test tools/test_agent_opt_in.mjs tools/test_mcp_texture_channel.mjs tools/test_mcp_texture_preview.mjs integrations/dsh-plugin/test/copy-policy.test.mjs
+          python -m unittest discover -s tools/test -p 'test_clastar_mcp_*.py'
 
       - name: Start server and smoke test homepage
         run: |

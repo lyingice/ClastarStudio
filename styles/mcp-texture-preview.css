@@ -1,0 +1,308 @@
+/* ============================================================
+   MCP 纹理配色候选面板
+   - 非模态、固定在右下角；不抢焦点、不自动切换标签页
+   - 尽量复用宿主的 --bg / --panel / --line / --accent 等变量
+   ============================================================ */
+.pw-mcp-tex-badge{
+  position:fixed;
+  right:14px;
+  bottom:46px;
+  z-index:98;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  height:30px;
+  padding:0 10px 0 9px;
+  background:var(--accent,#4c9a2a);
+  color:#fff;
+  border:2px solid var(--line,#101010);
+  box-shadow:0 4px 14px #0008;
+  font:12px/1 "Minecraft","Minecraftia","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;
+  letter-spacing:.3px;
+  cursor:pointer;
+}
+.pw-mcp-tex-badge[hidden]{display:none}
+.pw-mcp-tex-badge:hover{background:var(--accent2,#6fc244)}
+.pw-mcp-tex-badge:active{transform:translateY(1px)}
+.pw-mcp-tex-badge b{
+  min-width:18px;
+  height:18px;
+  display:inline-grid;
+  place-items:center;
+  padding:0 4px;
+  background:#10101066;
+  border:1px solid #00000055;
+  font-size:11px;
+  line-height:1;
+}
+
+.pw-mcp-tex-panel{
+  position:fixed;
+  right:14px;
+  bottom:86px;
+  z-index:99;
+  width:min(382px,calc(100vw - 28px));
+  max-height:min(68vh,560px);
+  display:flex;
+  flex-direction:column;
+  background:var(--bg3,#262626);
+  color:var(--txt,#f2f2f2);
+  border:2px solid var(--line,#101010);
+  box-shadow:0 12px 36px #000c;
+  font:12px/1.45 "Minecraft","Minecraftia","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;
+}
+.pw-mcp-tex-panel[hidden]{display:none}
+
+.pw-mcp-tex-head{
+  flex:0 0 30px;
+  display:flex;
+  align-items:center;
+  gap:7px;
+  padding:0 5px 0 9px;
+  background:var(--panel,#4a4a4a);
+  border-bottom:2px solid var(--line,#101010);
+  box-shadow:inset 0 1px 0 #ffffff12;
+}
+.pw-mcp-tex-head b{
+  font-size:11.5px;
+  letter-spacing:.7px;
+  white-space:nowrap;
+  font-weight:700;
+}
+.pw-mcp-tex-count{
+  margin-left:auto;
+  color:var(--txt3,#8d8d8d);
+  font-size:10.5px;
+  letter-spacing:.4px;
+  white-space:nowrap;
+}
+.pw-mcp-tex-close{
+  flex:0 0 22px;
+  width:22px;
+  height:22px;
+  padding:0;
+  display:grid;
+  place-items:center;
+  background:#333;
+  color:#ccc;
+  border:2px solid var(--line,#101010);
+  font:14px/1 inherit;
+  cursor:pointer;
+}
+.pw-mcp-tex-close:hover{background:#575757;color:#fff}
+
+.pw-mcp-tex-body{
+  flex:1 1 auto;
+  min-height:0;
+  overflow:auto;
+  padding:9px;
+  scrollbar-width:thin;
+}
+.pw-mcp-tex-source{
+  display:flex;
+  flex-direction:column;
+  gap:1px;
+  margin-bottom:8px;
+  color:var(--txt2,#c2c2c2);
+  font-size:11px;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}
+.pw-mcp-tex-source strong{color:var(--txt,#f2f2f2)}
+.pw-mcp-tex-source span{color:var(--txt3,#8d8d8d);font-size:10.5px}
+
+.pw-mcp-tex-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:7px;
+}
+.pw-mcp-tex-card{
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  padding:6px;
+  background:var(--bg2,#1e1e1e);
+  color:var(--txt,#f2f2f2);
+  border:2px solid var(--line,#101010);
+  text-align:left;
+  font:inherit;
+  cursor:pointer;
+}
+.pw-mcp-tex-card:hover{background:#2d2d2d;border-color:#4d4d4d}
+.pw-mcp-tex-card.is-selected{
+  background:#263522;
+  border-color:var(--accent,#4c9a2a);
+  box-shadow:inset 0 0 0 1px var(--accent,#4c9a2a);
+}
+.pw-mcp-tex-thumb{
+  display:grid;
+  place-items:center;
+  width:100%;
+  height:54px;
+  overflow:hidden;
+  background-color:#202020;
+  background-image:
+    linear-gradient(45deg,#2b2b2b 25%,transparent 25%,transparent 75%,#2b2b2b 75%),
+    linear-gradient(45deg,#2b2b2b 25%,transparent 25%,transparent 75%,#2b2b2b 75%);
+  background-size:12px 12px;
+  background-position:0 0,6px 6px;
+  border:1px solid #111;
+}
+.pw-mcp-tex-thumb img,
+.pw-mcp-tex-preview img{
+  display:block;
+  width:100%;
+  height:100%;
+  min-width:0;
+  min-height:0;
+  object-fit:contain;
+  image-rendering:crisp-edges;
+  image-rendering:pixelated;
+}
+.pw-mcp-tex-card-name{
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-weight:700;
+  font-size:11.5px;
+}
+.pw-mcp-tex-card-meta{
+  color:var(--txt3,#8d8d8d);
+  font-size:10.5px;
+  white-space:nowrap;
+}
+
+.pw-mcp-tex-detail{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  margin-top:8px;
+  padding:7px;
+  background:var(--bg2,#1e1e1e);
+  border:2px solid var(--line,#101010);
+}
+.pw-mcp-tex-compare{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:7px;
+}
+.pw-mcp-tex-compare-item{
+  min-width:0;
+  margin:0;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+}
+.pw-mcp-tex-compare-item figcaption{
+  color:var(--txt3,#8d8d8d);
+  font-size:10px;
+  letter-spacing:.5px;
+  text-align:center;
+}
+.pw-mcp-tex-preview{
+  display:grid;
+  place-items:center;
+  width:100%;
+  height:108px;
+  overflow:hidden;
+  background-color:#202020;
+  background-image:
+    linear-gradient(45deg,#2b2b2b 25%,transparent 25%,transparent 75%,#2b2b2b 75%),
+    linear-gradient(45deg,#2b2b2b 25%,transparent 25%,transparent 75%,#2b2b2b 75%);
+  background-size:12px 12px;
+  background-position:0 0,6px 6px;
+  border:1px solid #111;
+}
+.pw-mcp-tex-detail-text{
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  justify-content:center;
+  color:var(--txt2,#c2c2c2);
+  font-size:10.5px;
+  line-height:1.45;
+  overflow-wrap:anywhere;
+}
+.pw-mcp-tex-detail-text > span:last-child{text-align:center}
+.pw-mcp-tex-detail-text b{color:var(--txt,#f2f2f2);font-size:12px}
+.pw-mcp-tex-detail-text i{
+  display:inline-block;
+  width:10px;
+  height:10px;
+  margin:0 2px;
+  vertical-align:-1px;
+  border:1px solid #00000088;
+  box-shadow:inset 0 0 0 1px #ffffff22;
+}
+.pw-mcp-tex-detail-text em{
+  color:var(--txt3,#8d8d8d);
+  font-style:normal;
+  font-size:10px;
+}
+
+.pw-mcp-tex-foot{
+  flex:0 0 auto;
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:5px;
+  padding:8px 9px 9px;
+  background:var(--bg2,#1e1e1e);
+  border-top:2px solid var(--line,#101010);
+}
+.pw-mcp-tex-foot .btn{width:100%}
+.pw-mcp-tex-foot span{
+  color:var(--txt3,#8d8d8d);
+  font-size:10px;
+  line-height:1.5;
+  text-align:center;
+}
+
+.pw-mcp-tex-empty{
+  padding:17px 13px;
+  text-align:center;
+  color:var(--txt2,#c2c2c2);
+}
+.pw-mcp-tex-empty b{
+  display:block;
+  margin-bottom:7px;
+  color:var(--txt,#f2f2f2);
+  font-size:13px;
+  letter-spacing:.4px;
+}
+.pw-mcp-tex-empty p{
+  margin:0 0 7px;
+  font-size:11px;
+  line-height:1.7;
+}
+.pw-mcp-tex-empty .pw-mcp-tex-source{
+  display:block;
+  margin:10px 0 0;
+  padding-top:9px;
+  border-top:1px dashed #3d3d3d;
+}
+.pw-mcp-tex-empty .pw-mcp-tex-source strong{display:block}
+.pw-mcp-tex-empty .pw-mcp-tex-source span{display:block}
+
+.pw-mcp-tex-panel :focus-visible,
+.pw-mcp-tex-badge:focus-visible{
+  outline:3px solid var(--accent2,#6fc244);
+  outline-offset:1px;
+}
+
+@media (max-width:560px){
+  .pw-mcp-tex-badge{right:8px;bottom:56px}
+  .pw-mcp-tex-panel{
+    right:8px;
+    bottom:94px;
+    width:calc(100vw - 16px);
+    max-height:62vh;
+  }
+  .pw-mcp-tex-grid{grid-template-columns:1fr}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .pw-mcp-tex-badge:active{transform:none}
+}
