@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    工具 / 扩展注册表
    ------------------------------------------------------------
    官方工具、编辑器内拓展、以后导入的 JS 插件都走同一套描述：
@@ -15,14 +15,20 @@ const PWExtensions = (() => {
       open:() => openColorStudio()
     },
     {
-      id:'variant-lab', name:'变种工坊', kind:'tool', icon:'shape', version:'1.0.0',
-      desc:'灰度明度映射材质色阶，批量产出变种',
+      id:'variant-lab', name:'变种工坊', kind:'tool', icon:'shape', version:'1.2.0',
+      desc:'灰度明度映射材质色阶，支持固定区域保护与批量产出变种',
       official:true,
       open:() => openVariantLab()
     },
     {
-      id:'asset-library', name:'素材库', kind:'tool', icon:'grid', version:'1.0.0',
-      desc:'存放原版 / 模组纹理，作为参考图或复制到工作区',
+      id:'atlas-slicer', name:'大图拆卡', kind:'tool', icon:'grid', version:'1.2.0',
+      desc:'将大画布图集按规则网格或智能抠岛批量拆成平面纹理或 3D 方块卡片',
+      official:true,
+      open:() => PWSlicer.open()
+    },
+    {
+      id:'asset-library', name:'素材库', kind:'tool', icon:'grid', version:'1.2.0',
+      desc:'原版 / 模组平面纹理与 3D 方块卡片素材库（支持下拉分支扩展）',
       official:true,
       open:() => PWAssets.open()
     },
@@ -77,11 +83,45 @@ const PWExtensions = (() => {
   }
   function enabledTools(){ return tools().filter(d => isEnabled(d.id)); }
 
+  const ASSET_RAIL_OPEN_LS = 'pixelWorkshop_assetRailOpen_v1';
+  let assetRailOpen = true;
+  try{
+    const saved = localStorage.getItem(ASSET_RAIL_OPEN_LS);
+    if(saved === '0' || saved === 'false') assetRailOpen = false;
+  }catch(_){}
+
+  function renderAssetBranchTree(d){
+    const branches = (typeof PWAssets !== 'undefined' && typeof PWAssets.branches === 'function')
+      ? PWAssets.branches()
+      : [];
+    const activeId = (typeof PWAssets !== 'undefined' && typeof PWAssets.activeBranch === 'function')
+      ? PWAssets.activeBranch()
+      : 'textures';
+    const isAssetsTabActive = (typeof activeTab === 'function') && activeTab()?.kind === 'assets';
+    return `
+      <div class="nav-branch-group${assetRailOpen ? ' open' : ''}" data-ext-tool-group="${esc(d.id)}">
+        <div class="nav-branch-head">
+          <button class="nav sm nav-branch-main" data-ext-tool="${esc(d.id)}" data-tip="${esc(d.desc || '')}">
+            <span class="ico">${iconOf(d)}</span>${esc(d.name)}
+          </button>
+          <button type="button" class="nav-branch-toggle" data-asset-tree-toggle="1" aria-expanded="${assetRailOpen ? 'true' : 'false'}" title="${assetRailOpen ? '收起素材库分支' : '展开素材库分支'}">▾</button>
+        </div>
+        ${branches.length ? `<div class="nav-branch-list" data-asset-tree-list="1"${assetRailOpen ? '' : ' hidden'}>
+          ${branches.map(b => `
+            <button type="button" class="nav sm nav-branch-item${isAssetsTabActive && b.id === activeId ? ' on' : ''}" data-asset-branch="${esc(b.id)}" data-tip="${esc(b.subtitle || b.name)}">
+              <span class="ico">${iconSVG(b.icon || 'grid', 13)}</span>${esc(b.name)}${b.badge ? `<em class="plugin-tool-mark">${esc(b.badge)}</em>` : ''}
+            </button>`).join('')}
+        </div>` : ''}
+      </div>`;
+  }
+
   function renderShell(){
     const box = document.getElementById('toolList');
     if(box){
       const list = enabledTools();
-      let html = list.map(d => `
+      let html = list.map(d => d.id === 'asset-library'
+        ? renderAssetBranchTree(d)
+        : `
         <button class="nav sm" data-ext-tool="${esc(d.id)}" data-tip="${esc(d.desc || '')}">
           <span class="ico">${iconOf(d)}</span>${esc(d.name)}
         </button>`).join('');
@@ -97,6 +137,9 @@ const PWExtensions = (() => {
     }
     document.querySelectorAll('[data-ext-tool]').forEach(b => {
       b.hidden = !isEnabled(b.dataset.extTool);
+    });
+    document.querySelectorAll('[data-ext-tool-group]').forEach(g => {
+      g.hidden = !isEnabled(g.dataset.extToolGroup);
     });
   }
 
@@ -116,7 +159,7 @@ const PWExtensions = (() => {
   }
 
   function closeToolTab(id){
-    const map = { 'color-studio':'color', 'variant-lab':'variant', 'asset-library':'assets', 'model-library':'models', 'ai-assistant':'agent' };
+    const map = { 'color-studio':'color', 'variant-lab':'variant', 'atlas-slicer':'slicer', 'asset-library':'assets', 'model-library':'models', 'ai-assistant':'agent' };
     const kind = map[id];
     if(!kind) return;
     const t = activeTab();
@@ -215,11 +258,31 @@ const PWExtensions = (() => {
     load();
     renderShell();
     document.addEventListener('click', e => {
+      const tog = e.target.closest('[data-asset-tree-toggle]');
+      if(tog){
+        e.preventDefault();
+        assetRailOpen = !assetRailOpen;
+        try{ localStorage.setItem(ASSET_RAIL_OPEN_LS, assetRailOpen ? '1' : '0'); }catch(_){}
+        renderShell();
+        return;
+      }
+      const br = e.target.closest('[data-asset-branch]');
+      if(br){
+        e.preventDefault();
+        if(typeof closeDrawers === 'function') closeDrawers();
+        if(typeof PWAssets !== 'undefined' && typeof PWAssets.openBranch === 'function'){
+          PWAssets.openBranch(br.dataset.assetBranch);
+        }
+        renderShell();
+        return;
+      }
       const b = e.target.closest('[data-ext-tool]');
       if(!b || b.hidden) return;
       e.preventDefault();
       open(b.dataset.extTool);
     });
+    document.addEventListener('pw-assets-branches-change', () => renderShell());
+    document.addEventListener('pw-assets-branch-active', () => renderShell());
   }
 
   return {

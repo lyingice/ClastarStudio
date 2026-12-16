@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="styles/recolor.css">
 <link rel="stylesheet" href="styles/color-picker.css">
 <link rel="stylesheet" href="styles/variants.css">
+<link rel="stylesheet" href="styles/slicer.css">
 <link rel="stylesheet" href="styles/shortcuts.css">
 <link rel="stylesheet" href="styles/plugins.css">
 <link rel="stylesheet" href="styles/assets.css">
@@ -23,6 +24,7 @@
 <link rel="stylesheet" href="styles/tutorial.css">
 <link rel="stylesheet" href="styles/mod-workspace.css">
 <link rel="stylesheet" href="styles/mcp-texture-preview.css">
+<link rel="stylesheet" href="styles/collab.css">
 </head>
 <body>
 <div class="app">
@@ -38,9 +40,10 @@
       <div class="names"><b>像素工坊</b><i>PIXEL WORKSHOP</i></div>
     </div>
     <div class="tb-sep"></div>
-    <span class="chip" id="verChip">v1.1.5</span>
+    <span class="chip" id="verChip">v1.2.0</span>
     <div class="tb-right">
       <button class="btn sm" id="btnMcpSharing" type="button" data-tip="查看或断开当前纹理配对" hidden>纹理共享中</button>
+      <button class="btn sm" id="btnDensity" type="button" data-tip="切换紧凑/舒适布局密度，提高一屏显示数量">紧凑视图</button>
       <button class="btn sm tb-tut" id="btnTutorial" data-tip="使用教程（新手引导与全功能手册）">教程</button>
       <button class="icon-btn" id="btnInfo" data-tip="关于">i</button>
       <button class="icon-btn" id="btnSet" data-tip="设置 / 数据">⚙</button>
@@ -49,7 +52,9 @@
 
   <!-- 标签页 -->
   <div class="tabstrip">
+    <button type="button" class="tab-scroll" id="tabScrollLeft" title="向左滚动标签" aria-label="向左滚动标签">‹</button>
     <div class="tabs" id="tabs"></div>
+    <button type="button" class="tab-scroll" id="tabScrollRight" title="向右滚动标签" aria-label="向右滚动标签">›</button>
     <button class="tab-add" id="tabAdd" data-tip="新建标签页">+</button>
     <div class="strip-hint" id="stripHint">新建标签页，或点这里回到首页</div>
   </div>
@@ -66,6 +71,7 @@
       </div>
       <div class="rail-mobile-tabs" id="railMobileTabs">
         <button type="button" data-mobile-rail="workspaces" class="on">工作区</button>
+        <button type="button" data-mobile-rail="collab">协作</button>
         <button type="button" data-mobile-rail="tools">工具</button>
         <button type="button" data-mobile-rail="library">库</button>
       </div>
@@ -84,6 +90,18 @@
             <div id="modWsList"></div>
             <button type="button" class="nav sm" id="modWsAdd"><span class="ico" data-icon="plus" data-size="14"></span>关联模组</button>
           </div>
+        </div>
+      </section>
+
+      <section class="rail-group" data-rail-group="collab" id="collabRail">
+        <div class="rail-group-head">
+          <button type="button" class="rail-fold" data-rail-fold="collab" aria-expanded="true">
+            <i class="fold-tri">▾</i><b>团队协作</b><span class="collab-pill" id="collabStatusBadge">检测中</span>
+          </button>
+          <button type="button" class="rail-mini" id="collabRailOpen" title="打开团队协作中心">↗</button>
+        </div>
+        <div class="rail-group-body" data-rail-body="collab">
+          <div id="collabRailBody"></div>
         </div>
       </section>
 
@@ -138,15 +156,15 @@
             <i class="fold-tri">▾</i><b>快捷操作</b>
           </button>
         </div>
-        <div class="rail-group-body" data-rail-body="quick-actions">
-          <button class="nav sm" id="quickNew"><span class="ico" data-icon="plus" data-size="14"></span>新建内容</button>
-          <button class="nav sm" id="quickCat"><span class="ico" data-icon="folder" data-size="14"></span>新建大类别</button>
-          <button class="nav sm" id="quickImport"><span class="ico" data-icon="tex" data-size="14"></span>导入 PNG</button>
-          <button class="nav sm" id="quickZip"><span class="ico" data-icon="folder" data-size="14"></span>导入资源包 ZIP</button>
-          <button class="nav sm" id="quickPack"><span class="ico" data-icon="box" data-size="14"></span>导出资源包</button>
-          <button class="nav sm" id="quickDshBridge"><span class="ico" data-icon="ai" data-size="14"></span>外部 Agent / MCP<span class="ws-count" id="quickMcpStatus"></span></button>
-          <button class="nav sm" id="quickMcpPreviews"><span class="ico" data-icon="palette" data-size="14"></span>配色候选<span class="ws-count" id="quickMcpPreviewCount"></span></button>
-          <button class="nav sm" id="quickVariant" data-ext-tool="variant-lab"><span class="ico" data-icon="shape" data-size="14"></span>变种工坊</button>
+        <div class="rail-group-body quick-grid" data-rail-body="quick-actions">
+          <button class="nav sm" id="quickNew" title="新建纹理/动画/方块"><span class="ico" data-icon="plus" data-size="14"></span>新建</button>
+          <button class="nav sm" id="quickCat" title="新建大类别"><span class="ico" data-icon="folder" data-size="14"></span>新类别</button>
+          <button class="nav sm" id="quickImport" title="导入 PNG 图像"><span class="ico" data-icon="tex" data-size="14"></span>导 PNG</button>
+          <button class="nav sm" id="quickZip" title="导入资源包 ZIP"><span class="ico" data-icon="folder" data-size="14"></span>导 ZIP</button>
+          <button class="nav sm" id="quickPack" title="导出资源包"><span class="ico" data-icon="box" data-size="14"></span>导出包</button>
+          <button class="nav sm" id="quickVariant" data-ext-tool="variant-lab" title="变种工坊"><span class="ico" data-icon="shape" data-size="14"></span>变种</button>
+          <button class="nav sm quick-wide" id="quickDshBridge"><span class="ico" data-icon="ai" data-size="14"></span>外部 Agent / MCP<span class="ws-count" id="quickMcpStatus"></span></button>
+          <button class="nav sm quick-wide" id="quickMcpPreviews"><span class="ico" data-icon="palette" data-size="14"></span>配色候选<span class="ws-count" id="quickMcpPreviewCount"></span></button>
         </div>
       </section>
 
@@ -273,6 +291,7 @@ fetch("src/vendor/three.min.js").then(function(r){ return r.ok ? r.text() : ""; 
 <script src="src/shell/plugins.js"></script>
 <script src="src/shell/entity-profiles.js"></script>
 <script src="src/shell/assets.js"></script>
+<script src="src/shell/assets-blocks.js"></script>
 <script src="src/shell/updates.js"></script>
 <script src="src/shell/models-create.js"></script>
 <script src="src/shell/model-view.js"></script>
@@ -283,6 +302,7 @@ fetch("src/vendor/three.min.js").then(function(r){ return r.ok ? r.text() : ""; 
 <script src="src/shell/color-picker.js"></script>
 <script src="src/shell/recolor.js"></script>
 <script src="src/shell/variants.js"></script>
+<script src="src/shell/slicer.js"></script>
 <script src="src/shell/agent-texture.js"></script>
 <script src="src/shell/agent-model.js"></script>
 <script src="src/shell/agent.js"></script>
@@ -300,6 +320,10 @@ fetch("src/vendor/three.min.js").then(function(r){ return r.ok ? r.text() : ""; 
 <script src="src/shell/mod-workspace-fs.js"></script>
 <script src="src/shell/mod-workspace-ui.js"></script>
 <script src="src/shell/mod-workspace.js"></script>
+<script src="src/shell/collab-store.js"></script>
+<script src="src/shell/collab-sync.js"></script>
+<script src="src/shell/collab-p2p.js"></script>
+<script src="src/shell/collab-ui.js"></script>
 <script src="src/shell/structure-nbt.js"></script>
 <script src="src/vendor/three.min.js"></script>
 <script src="src/shell/init.js"></script>

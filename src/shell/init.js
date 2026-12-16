@@ -99,6 +99,7 @@ function init(){
   if(typeof PWAgent !== 'undefined') PWAgent.init();
   if(typeof setupSidebar === 'function') setupSidebar();
   if(typeof PWModWorkspace !== 'undefined') PWModWorkspace.init();
+  if(typeof PWCollab !== 'undefined') PWCollab.init();
   renderWorkspaces();
   newTab('home', '首页');   // 默认首页标签
   renderStatus();
@@ -110,12 +111,33 @@ function init(){
   }
 
   /* 标签页事件 */
-  $('#tabs').addEventListener('click', e => {
+  const tabsEl = $('#tabs');
+  tabsEl.addEventListener('click', e => {
     const x = e.target.closest('[data-close]');
     if(x){ e.stopPropagation(); closeTab(+x.dataset.close); return; }
     const tab = e.target.closest('[data-tab]');
     if(tab) activateTab(+tab.dataset.tab);
   });
+  const tabLeft = $('#tabScrollLeft');
+  const tabRight = $('#tabScrollRight');
+  if(tabLeft) tabLeft.onclick = () => scrollTabs(-1);
+  if(tabRight) tabRight.onclick = () => scrollTabs(1);
+  tabsEl.addEventListener('scroll', () => updateTabScroll(false), { passive: true });
+  tabsEl.addEventListener('wheel', e => {
+    if(e.ctrlKey || e.shiftKey) return;
+    if(Math.abs(e.deltaY) <= Math.abs(e.deltaX) || Math.abs(e.deltaY) < 1) return;
+    const max = tabsEl.scrollWidth - tabsEl.clientWidth;
+    if(max <= 1) return;
+    const step = e.deltaMode === 1 ? e.deltaY * 16 : (e.deltaMode === 2 ? e.deltaY * tabsEl.clientWidth : e.deltaY);
+    const sl = tabsEl.scrollLeft || 0;
+    if((step < 0 && sl <= 0) || (step > 0 && sl >= max - 1)) return;
+    e.preventDefault();
+    tabsEl.scrollLeft = Math.max(0, Math.min(max, sl + step));
+  }, { passive: false });
+  window.addEventListener('resize', () => updateTabScroll(false));
+  if(typeof ResizeObserver === 'function'){
+    try{ new ResizeObserver(() => updateTabScroll(false)).observe(tabsEl); }catch(_){}
+  }
   $('#tabAdd').onclick = () => { newTab('home', '首页'); toast('新建标签页'); };
   $('#stripHint').onclick = () => goHome();
 

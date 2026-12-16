@@ -28,8 +28,90 @@ const PWAssets = (() => {
     if(Array.isArray(ids)) ids.forEach(id => packFavorites.add(id));
   }catch(_){}
   const CAT_RANK = { block:0, item:1, entity:2, particle:3, trims:4, painting:5, environment:6, effect:7, mob_effect:8, gui:9, map:10, colormap:11, models:12, misc:13, font:14, other:15 };
-  let state = { query:'', group:'全部', ns:'全部', cat:'全部', pack:'', fav:false, sort:'name', selected:null, page:0, pageSize:120 };
+  let state = { query:'', group:'全部', ns:'全部', cat:'全部', pack:'', fav:false, sort:'name', selected:null, page:0, pageSize:120, copyCat:'', copyWs:'' };
   let lastFilterFP = '';   /* 筛选条件变了就回到第 1 页 */
+
+  /* ---------------- 素材库分支注册表（平面纹理 / 方块卡片 / 预留实体等扩展分支） ---------------- */
+  const BRANCH_LS = 'pixelWorkshop_assetBranch_v1';
+  const branchRegistry = new Map();
+  let branchInstances = new Map();
+  let activeBranchId = 'textures';
+  try{
+    const savedBranch = localStorage.getItem(BRANCH_LS);
+    if(savedBranch && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(savedBranch)) activeBranchId = savedBranch;
+  }catch(_){}
+
+  function emitBranchEvent(name, detail){
+    try{ document.dispatchEvent(new CustomEvent(name, { detail })); }catch(_){}
+  }
+  function listBranches(){
+    return [...branchRegistry.values()]
+      .sort((a, b) => (a.order - b.order) || a.id.localeCompare(b.id))
+      .map(b => ({
+        id:b.id, name:b.name, icon:b.icon, subtitle:b.subtitle,
+        order:b.order, builtin:!!b.builtin, badge:b.badge || '', source:b.source || 'builtin'
+      }));
+  }
+  function getBranch(id){ return branchRegistry.get(String(id || '')) || null; }
+  function activeBranch(){
+    if(branchRegistry.has(activeBranchId)) return activeBranchId;
+    return 'textures';
+  }
+  function registerBranch(def){
+    if(!def || typeof def !== 'object') throw new Error('素材库分支定义无效');
+    const id = String(def.id || '').trim();
+    if(!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(id)) throw new Error('分支 ID 格式无效：' + id);
+    const name = String(def.name || '').trim();
+    if(!name) throw new Error('分支缺少名称：' + id);
+    if(id !== 'textures' && typeof def.mount !== 'function') throw new Error('分支缺少 mount(host, api) 方法：' + id);
+    const entry = {
+      id,
+      name:name.slice(0, 24),
+      icon:String(def.icon || 'grid'),
+      subtitle:String(def.subtitle || def.description || '').slice(0, 120),
+      order:Number.isFinite(+def.order) ? +def.order : 100,
+      builtin:!!def.builtin,
+      badge:String(def.badge || '').slice(0, 12),
+      source:String(def.source || (def.builtin ? 'builtin' : 'extension')),
+      mount:typeof def.mount === 'function' ? def.mount : null,
+      getCount:typeof def.getCount === 'function' ? def.getCount : null
+    };
+    branchRegistry.set(id, entry);
+    if(page?.isConnected){
+      renderBranchBar(page);
+      if(activeBranchId === id) switchBranch(id, page);
+    }
+    emitBranchEvent('pw-assets-branches-change', { branches:listBranches(), active:activeBranch() });
+    return entry;
+  }
+  function unregisterBranch(id){
+    const key = String(id || '');
+    if(!key || key === 'textures') return false;
+    const prev = branchRegistry.get(key);
+    if(!prev) return false;
+    const inst = branchInstances.get(key);
+    if(inst){
+      try{ inst.handle?.destroy?.(); }catch(_){}
+      try{ inst.el?.remove(); }catch(_){}
+      branchInstances.delete(key);
+    }
+    branchRegistry.delete(key);
+    if(activeBranchId === key){
+      activeBranchId = 'textures';
+      try{ localStorage.setItem(BRANCH_LS, activeBranchId); }catch(_){}
+      if(page?.isConnected) switchBranch('textures', page);
+    }else if(page?.isConnected){
+      renderBranchBar(page);
+    }
+    emitBranchEvent('pw-assets-branches-change', { branches:listBranches(), active:activeBranch() });
+    return true;
+  }
+  /* 注册默认内置分支：平面纹理 */
+  branchRegistry.set('textures', {
+    id:'textures', name:'平面纹理', icon:'tex',
+    subtitle:'原版 / 模组纹理 · 作为参考图或导入仓库',
+    order:10, builtin:true, badge:'', source:'builtin', mount:null, getCount:() => allCards().length
+  });
 
   function ensureWorkspace(){
     let w = WS.find(x => x.assetLibrary);
@@ -246,63 +328,165 @@ const PWAssets = (() => {
     return `<pw-pack-preview data-id="${esc(card.id)}"${alt ? ` data-alt="${esc(alt)}"` : ''}></pw-pack-preview>`;
   }
 
-  function open(){
+  function open(branchId){
     if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('asset-library')){
       toast('「素材库」已在设置里关闭'); return;
     }
+    if(branchId && branchRegistry.has(branchId)){
+      activeBranchId = branchId;
+      try{ localStorage.setItem(BRANCH_LS, activeBranchId); }catch(_){}
+    }
     ensureWorkspace();
     const exist = S.tabs.find(t => t.kind === 'assets');
-    if(exist){ activateTab(exist.id); return; }
+    if(exist){
+      activateTab(exist.id);
+      if(page?.isConnected) switchBranch(activeBranch(), page);
+      return;
+    }
     newTab('assets', '素材库');
+  }
+  function openBranch(branchId){
+    if(branchId && !branchRegistry.has(branchId)){
+      toast('素材库分支不存在：' + branchId);
+      return false;
+    }
+    open(branchId || activeBranch());
+    return true;
+  }
+
+  function renderBranchBar(pane){
+    if(!pane) return;
+    const list = listBranches();
+    const cur = activeBranch();
+    const curDef = getBranch(cur) || list[0];
+    const subEl = pane.querySelector('#asBranchSub');
+    if(subEl) subEl.textContent = curDef ? (curDef.subtitle || '') : '';
+    const tabsEl = pane.querySelector('#asBranchTabs');
+    if(tabsEl){
+      tabsEl.innerHTML = list.map(b => `
+        <button type="button" class="as-branch-tab${b.id === cur ? ' on' : ''}" data-as-branch="${esc(b.id)}" title="${esc(b.subtitle || b.name)}">
+          <span class="ico">${iconSVG(b.icon || 'grid', 13)}</span>${esc(b.name)}${b.badge ? `<em>${esc(b.badge)}</em>` : ''}
+        </button>`).join('');
+    }
+    const selEl = pane.querySelector('#asBranchSelect');
+    if(selEl){
+      selEl.innerHTML = list.map(b => `<option value="${esc(b.id)}"${b.id === cur ? ' selected' : ''}>${esc(b.name)}</option>`).join('');
+      selEl.value = cur;
+    }
+    const texTools = pane.querySelector('#asTexTools');
+    if(texTools) texTools.hidden = cur !== 'textures';
+  }
+
+  function switchBranch(branchId, pane){
+    const targetPane = pane || page;
+    const nextId = branchRegistry.has(branchId) ? branchId : 'textures';
+    const prevId = activeBranchId;
+    activeBranchId = nextId;
+    try{ localStorage.setItem(BRANCH_LS, activeBranchId); }catch(_){}
+    if(targetPane && targetPane.isConnected){
+      renderBranchBar(targetPane);
+      const texPane = targetPane.querySelector('[data-branch-pane="textures"]');
+      if(texPane) texPane.hidden = nextId !== 'textures';
+      if(prevId && prevId !== nextId && branchInstances.has(prevId)){
+        try{ branchInstances.get(prevId).handle?.onDeactivate?.(); }catch(_){}
+      }
+      const hosts = targetPane.querySelector('#asBranchHosts');
+      if(hosts){
+        hosts.hidden = nextId === 'textures';
+        hosts.querySelectorAll('[data-branch-pane]').forEach(el => {
+          el.hidden = el.dataset.branchPane !== nextId;
+        });
+        if(nextId !== 'textures'){
+          let inst = branchInstances.get(nextId);
+          if(!inst || !inst.el?.isConnected){
+            const def = getBranch(nextId);
+            const el = document.createElement('div');
+            el.className = 'as-branch-pane';
+            el.dataset.branchPane = nextId;
+            hosts.appendChild(el);
+            const api = {
+              branchId:nextId,
+              openBranch:id => openBranch(id),
+              resolveTextures,
+              importPluginTextures,
+              ensureLocal,
+              notify:msg => toast(msg)
+            };
+            let handle = null;
+            try{ handle = def && typeof def.mount === 'function' ? def.mount(el, api) : null; }
+            catch(err){
+              console.error('挂载素材库分支失败:', nextId, err);
+              el.innerHTML = '<div class="as-empty"><b>分支加载失败</b>' + esc(err && err.message || String(err)) + '</div>';
+            }
+            inst = { el, handle };
+            branchInstances.set(nextId, inst);
+          }
+          try{ inst.handle?.onActivate?.(); }catch(_){}
+        }
+      }
+    }
+    emitBranchEvent('pw-assets-branch-active', { branchId:nextId });
   }
 
   function pageHTML(){
     return `
     <div class="asset-page">
-      <div class="content-head rec-head">
-        <div class="crumbs"><b>素材库</b><span>原版 / 模组纹理 · 作为参考图或导入仓库</span></div>
-        <div class="tools">
+      <div class="content-head rec-head as-head">
+        <div class="crumbs as-crumbs">
+          <b>素材库</b>
+          <div class="as-branch-switcher">
+            <div class="as-branch-tabs" id="asBranchTabs" role="tablist" aria-label="素材库分支"></div>
+            <label class="as-branch-drop" title="切换素材库分支">
+              <select id="asBranchSelect" aria-label="选择素材库分支"></select>
+            </label>
+          </div>
+          <span id="asBranchSub">原版 / 模组纹理 · 作为参考图或导入仓库</span>
+        </div>
+        <div class="tools" id="asTexTools">
           <button class="btn sm" id="asPng">导入 PNG</button>
           <button class="btn sm" id="asZip">导入 ZIP / JAR</button>
           <button class="btn sm" id="asDir">导入文件夹</button>
           <button class="btn sm" id="asLocalHelp">本地素材说明</button>
         </div>
       </div>
-      <div class="scroll as-scroll">
-        <div class="as-layout">
-          <aside class="as-side">
-            <div class="as-summary" id="asSummary"></div>
-            <div class="as-block">
-              <h3>来源</h3>
-              <div class="as-groups" id="asGroups"></div>
-            </div>
-            <div class="as-block as-packs">
-              <label class="as-field">已保存的内容包<select id="asPack"><option value="">全部素材</option></select></label>
-              <div id="asPackNote" class="as-tip" role="status"></div>
-              <button type="button" class="btn sm" id="asRemovePack" hidden>移除所选内容包</button>
-            </div>
-            <div class="as-block">
-              <label class="as-field">命名空间<select id="asNs"><option value="全部">全部</option></select></label>
-              <label class="as-field">分类<select id="asCat"><option value="全部">全部</option></select></label>
-              <label class="as-field">排序<select id="asSort">
-                <option value="name">名称</option><option value="recent">最近导入</option><option value="size">尺寸</option>
-              </select></label>
-            </div>
-          </aside>
-          <main class="as-main">
-            <div class="as-toolbar">
-              <label class="search as-search">${iconSVG('search',12)}<input id="asSearch" placeholder="搜索名称 / 路径 / 命名空间…" autocomplete="off"></label>
-              <label class="as-fav"><input type="checkbox" id="asFav"> 只看收藏</label>
-              <span id="asCount" class="as-count"></span>
-            </div>
-            <div class="as-grid" id="asGrid"></div>
-    <div class="as-pager" id="asPager" hidden></div>
-          </main>
-          <aside class="as-detail" id="asDetail">
-            <div class="as-detail-empty">选一张素材查看详情<br><span>可直接设为编辑器参考图</span></div>
-          </aside>
+      <div class="as-branch-pane as-branch-textures" data-branch-pane="textures">
+        <div class="scroll as-scroll">
+          <div class="as-layout">
+            <aside class="as-side">
+              <div class="as-summary" id="asSummary"></div>
+              <div class="as-block">
+                <h3>来源</h3>
+                <div class="as-groups" id="asGroups"></div>
+              </div>
+              <div class="as-block as-packs">
+                <label class="as-field">已保存的内容包<select id="asPack"><option value="">全部素材</option></select></label>
+                <div id="asPackNote" class="as-tip" role="status"></div>
+                <button type="button" class="btn sm" id="asRemovePack" hidden>移除所选内容包</button>
+              </div>
+              <div class="as-block">
+                <label class="as-field">命名空间<select id="asNs"><option value="全部">全部</option></select></label>
+                <label class="as-field">分类<select id="asCat"><option value="全部">全部</option></select></label>
+                <label class="as-field">排序<select id="asSort">
+                  <option value="name">名称</option><option value="recent">最近导入</option><option value="size">尺寸</option>
+                </select></label>
+              </div>
+            </aside>
+            <main class="as-main">
+              <div class="as-toolbar">
+                <label class="search as-search">${iconSVG('search',12)}<input id="asSearch" placeholder="搜索名称 / 路径 / 命名空间…" autocomplete="off"></label>
+                <label class="as-fav"><input type="checkbox" id="asFav"> 只看收藏</label>
+                <span id="asCount" class="as-count"></span>
+              </div>
+              <div class="as-grid" id="asGrid"></div>
+              <div class="as-pager" id="asPager" hidden></div>
+            </main>
+            <aside class="as-detail" id="asDetail">
+              <div class="as-detail-empty">选一张素材查看详情<br><span>可直接设为编辑器参考图</span></div>
+            </aside>
+          </div>
         </div>
       </div>
+      <div class="as-branch-hosts" id="asBranchHosts" hidden></div>
       <div class="as-importing" id="asImporting" hidden>
         <div><b>正在导入素材…</b><span id="asProgress">准备中</span><div class="as-bar"><i id="asBar"></i></div></div>
       </div>
@@ -314,6 +498,10 @@ const PWAssets = (() => {
 
   function mount(t, host){
     ensureWorkspace();
+    for(const inst of branchInstances.values()){
+      try{ inst.handle?.destroy?.(); }catch(_){}
+    }
+    branchInstances.clear();
     const pane = document.createElement('div');
     pane.className = 'ed-pane asset-pane on';
     pane.dataset.tab = t.id;
@@ -324,10 +512,18 @@ const PWAssets = (() => {
     bind(pane);
     ensureLocal();
     render(pane);
+    switchBranch(activeBranch(), pane);
   }
 
   function bind(pane){
     const q = s => pane.querySelector(s);
+    const tabsEl = q('#asBranchTabs');
+    if(tabsEl) tabsEl.addEventListener('click', e => {
+      const btn = e.target.closest('[data-as-branch]');
+      if(btn) switchBranch(btn.dataset.asBranch, pane);
+    });
+    const selEl = q('#asBranchSelect');
+    if(selEl) selEl.addEventListener('change', () => switchBranch(selEl.value, pane));
     q('#asPng').onclick = () => q('#asFilePng').click();
     q('#asLocalHelp').onclick = () => showLocalPackHelp('vanilla');
     q('#asZip').onclick = () => q('#asFileZip').click();
@@ -403,6 +599,12 @@ const PWAssets = (() => {
       else if(act === 'path') copyPath(state.selected);
       else if(act === 'fav') toggleFavorite(state.selected, pane);
       else if(act === 'del') deleteAsset(state.selected, pane);
+    });
+    q('#asDetail').addEventListener('change', e => {
+      if(!e.target || e.target.id !== 'asCopyCat') return;
+      const ws = currentWS();
+      state.copyCat = e.target.value || '';
+      state.copyWs = ws && !ws.assetLibrary ? ws.id : '';
     });
     const area = q('.asset-page');
     pane.addEventListener('dragover', e => {
@@ -558,6 +760,40 @@ const PWAssets = (() => {
       return String(a.card.name).localeCompare(String(b.card.name),'zh');
     });
   }
+  function copyTargetFor(ws){
+    if(!ws || ws.assetLibrary) return { canCopy:false, catId:'' };
+    if(state.copyWs !== ws.id){
+      state.copyWs = ws.id;
+      state.copyCat = '';
+    }
+    const catIds = new Set(ws.cats.map(cat => cat.id));
+    if(state.copyCat && state.copyCat !== '__new' && !catIds.has(state.copyCat)) state.copyCat = '';
+    const folderCat = S.folder && S.folder.catId;
+    let catId = '';
+    if(folderCat && catIds.has(folderCat)) catId = folderCat;
+    else if(state.copyCat === '__new' || catIds.has(state.copyCat)) catId = state.copyCat;
+    else if(ws.cats.length) catId = ws.cats[0].id;
+    else catId = '__new';
+    return { canCopy:true, catId };
+  }
+  function copyTargetSelectHTML(){
+    const ws = currentWS();
+    const info = copyTargetFor(ws);
+    if(!info.canCopy){
+      const hint = ws && ws.assetLibrary ? '当前是素材库，请先新建/切换项目工作区' : '请先新建/切换项目工作区';
+      return `<div class="as-copy-row">
+        <label class="as-copy-label" for="asCopyCat">目标大分类</label>
+        <select class="as-copy-select" id="asCopyCat" disabled title="${esc(hint)}"><option value="">${esc(hint)}</option></select>
+      </div>`;
+    }
+    const options = ws.cats.map(cat =>
+      `<option value="${esc(cat.id)}"${cat.id === info.catId ? ' selected' : ''}>${esc(cat.name)}</option>`).join('') +
+      `<option value="__new"${info.catId === '__new' ? ' selected' : ''}>＋ 新建大分类…</option>`;
+    return `<div class="as-copy-row">
+      <label class="as-copy-label" for="asCopyCat">目标大分类</label>
+      <select class="as-copy-select" id="asCopyCat" title="复制到工作区时存放到这个大分类">${options}</select>
+    </div>`;
+  }
   function renderDetail(pane){
     const box=pane && pane.querySelector('#asDetail');
     if(!box) return;
@@ -577,6 +813,7 @@ const PWAssets = (() => {
         ${r.source?`<div><span>来源包</span><b title="${esc(r.source)}">${esc(r.source)}</b></div>`:''}
         ${cardTextureMcmeta(c)?.animation?'<div><span>动画</span><b>有 .mcmeta</b></div>':''}
       </div>
+      ${copyTargetSelectHTML()}
       <div class="as-detail-actions">
         <button class="btn pri" data-as-act="temporary" title="打开独立副本，不修改原素材">临时编辑</button>
         <button class="btn" data-as-act="ref">设为参考图</button>
@@ -761,7 +998,21 @@ const PWAssets = (() => {
   async function copyToProject(id){
     const c=assetById(id); if(!c) return;
     const ws=currentWS();
-    if(!ws || ws.assetLibrary){ toast('先新建一个项目工作区'); return; }
+    if(!ws || ws.assetLibrary){ toast('请先新建或切换到项目工作区'); return; }
+    if(state.copyWs !== ws.id){
+      state.copyWs = ws.id;
+      state.copyCat = '';
+    }
+    const sel = page && page.querySelector('#asCopyCat');
+    let choice = sel ? sel.value : (state.copyCat || '');
+    if(!choice && !ws.cats.length) choice = '__new';
+    let newCatName = null;
+    if(choice === '__new'){
+      const raw = typeof prompt === 'function' ? prompt('新建大分类名称', '') : null;
+      if(raw == null) return;
+      newCatName = String(raw).trim();
+      if(!newCatName){ toast('大分类名称不能为空'); return; }
+    }
     const copy=JSON.parse(JSON.stringify(c));
     if(c.packId){
       try{
@@ -797,18 +1048,47 @@ const PWAssets = (() => {
     copy.local=false;
     copy.id='a'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
     copy.badge=isTextureAnimation(copy)?'动画':'素材'; copy.meta=(copy.meta||'')+' · 来自素材库';
-    const newCat = !ws.cats.length;
-    if(newCat) ws.cats.push({id:uidWs(),name:'默认',open:true,cards:[]});
-    const target = ws.cats[0];
+    let target = null, createdCat = null;
+    if(newCatName){
+      target = ws.cats.find(cat => cat.name === newCatName) || null;
+      if(!target){
+        target = {id:uidWs(), name:newCatName, open:true, cards:[]};
+        ws.cats.push(target);
+        createdCat = target;
+      }
+    }else{
+      target = ws.cats.find(cat => cat.id === choice) || null;
+      if(!target && ws.cats.length) target = ws.cats[0];
+      if(!target){
+        target = {id:uidWs(), name:'默认', open:true, cards:[]};
+        ws.cats.push(target);
+        createdCat = target;
+      }
+    }
     target.cards.unshift(copy);
     if(!saveData()){
       target.cards.shift();
-      if(newCat) ws.cats.shift();
+      if(createdCat){
+        const idx = ws.cats.indexOf(createdCat);
+        if(idx >= 0) ws.cats.splice(idx, 1);
+      }
       toast('未能保存到工作区，素材仍保留在素材库中');
       return;
     }
+    state.copyCat = target.id;
+    state.copyWs = ws.id;
+    if(sel && target){
+      if(![...sel.options].some(o => o.value === target.id) && typeof document !== 'undefined'){
+        const opt = document.createElement('option');
+        opt.value = target.id;
+        opt.textContent = target.name;
+        const newOpt = sel.querySelector('option[value="__new"]');
+        if(newOpt) sel.insertBefore(opt, newOpt); else sel.appendChild(opt);
+      }
+      sel.value = target.id;
+    }
     refreshList(); renderStatus();
-    toast('已复制到工作区：'+ws.name);
+    toast('已复制到工作区：'+ws.name+' → '+target.name);
   }
   let removingPack = false;
   function removePack(id){
@@ -981,5 +1261,10 @@ const PWAssets = (() => {
     return {added:added.size, dup, failed, total:list.length, saved:true};
   }
 
-  return {open, mount, init, ensureLocal, localAssets, packPreviewHTML, packTextureURL, ensureWorkspace, allCards, useAsReference, importLoose, importArchive, resolveTextures, importPluginTextures};
+  return {
+    open, openBranch, mount, init,
+    registerBranch, unregisterBranch, branches:listBranches, getBranch, activeBranch,
+    ensureLocal, localAssets, packPreviewHTML, packTextureURL, ensureWorkspace,
+    allCards, useAsReference, importLoose, importArchive, resolveTextures, importPluginTextures
+  };
 })();

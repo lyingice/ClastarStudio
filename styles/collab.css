@@ -1,0 +1,69 @@
+/* 像素工坊多人协作界面（Ore UI 风格，适配 PC 与移动端 PWA） */
+.collab-rail{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.collab-rail-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;font-size:11px;color:var(--txt2)}
+.collab-rail-head b{color:var(--txt);letter-spacing:.4px}
+.collab-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;font-size:10px;background:var(--panel3);border:1px solid var(--line);color:var(--txt2)}
+.collab-pill.ok{border-color:var(--accent);color:var(--accent2)}
+.collab-pill.warn{border-color:#d49b27;color:#f2c96b}
+.collab-pill.err{border-color:#c94545;color:#ff8a8a}
+
+.collab-pane{height:100%;overflow:auto;background:var(--bg);color:var(--txt);padding:12px;box-sizing:border-box}
+.collab-shell{max-width:1280px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+.collab-top{position:sticky;top:0;z-index:6;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;background:var(--panel2);border:2px solid var(--line)}
+.collab-title{display:flex;flex-direction:column;gap:2px}
+.collab-title h2{margin:0;font-size:15px;letter-spacing:.4px}
+.collab-title small{color:var(--txt3);font-size:11px}
+.collab-actions{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+
+.collab-tabs{display:flex;flex-wrap:wrap;gap:5px}
+.collab-tab{padding:5px 10px;background:var(--panel2);border:2px solid var(--line);color:var(--txt2);cursor:pointer;font-size:11.5px}
+.collab-tab.on{background:var(--accent);color:#fff;border-color:var(--line)}
+
+.collab-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(216px,1fr));gap:10px}
+.collab-card{background:var(--panel2);border:2px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:6px;cursor:pointer}
+.collab-card:hover{border-color:var(--accent)}
+.collab-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.collab-card-head b{font-size:13px;word-break:break-word}
+.collab-card-meta{font-size:11px;color:var(--txt3);display:flex;flex-direction:column;gap:3px}
+.collab-card-foot{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto}
+
+.collab-box{background:var(--panel2);border:2px solid var(--line);padding:14px;display:flex;flex-direction:column;gap:10px}
+.collab-box h3{margin:0;font-size:14px;border-left:4px solid var(--accent);padding-left:8px}
+.collab-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.collab-input,.collab-select,.collab-textarea{background:var(--panel3);border:2px solid var(--line);color:var(--txt);padding:6px 8px;font-size:12px;font-family:inherit;box-sizing:border-box}
+.collab-input{min-width:180px}
+.collab-textarea{width:100%;min-height:64px;resize:vertical}
+
+.collab-review-layout{display:grid;grid-template-columns:minmax(280px,1.2fr) minmax(260px,1fr);gap:14px}
+@media (max-width:860px){
+  .collab-review-layout{grid-template-columns:1fr}
+  .collab-pane{padding:10px;padding-bottom:calc(68px + env(safe-area-inset-bottom))}
+}
+@media (max-width:640px){
+  .collab-top{position:static;padding:8px 10px}
+  .collab-input{min-width:0;flex:1 1 140px;width:100%}
+  .collab-canvas{max-width:100%;height:auto}
+  .collab-room-code{font-size:18px;letter-spacing:3px}
+}
+
+.collab-stage-wrap{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.collab-canvas-box{display:flex;flex-direction:column;gap:6px;align-items:center;padding:10px;background:var(--panel3);border:2px solid var(--line)}
+.collab-canvas{image-rendering:pixelated;background-color:#232323;background-image:linear-gradient(45deg,#2d2d2d 25%,transparent 25%,transparent 75%,#2d2d2d 75%),linear-gradient(45deg,#2d2d2d 25%,transparent 25%,transparent 75%,#2d2d2d 75%);background-size:16px 16px;background-position:0 0,8px 8px;border:2px solid var(--line);cursor:crosshair}
+
+.collab-comments{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto}
+.collab-comment{background:var(--panel3);border:1px solid var(--line);padding:8px 10px;font-size:12px}
+.collab-comment-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--txt3);margin-bottom:4px}
+.collab-pin-tag{display:inline-block;padding:1px 5px;background:var(--panel);border:1px solid var(--accent);color:var(--accent2);font-size:10px;margin-left:6px}
+
+.collab-code{font-family:ui-monospace,Consolas,monospace;font-size:11px;background:#151515;border:1px solid var(--line);padding:8px;word-break:break-all;color:#d6f5c9}
+.collab-empty{padding:24px;text-align:center;color:var(--txt3);font-size:12px;background:var(--panel2);border:2px dashed var(--line)}
+.collab-list-item{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--panel3);border:1px solid var(--line);font-size:12px}
+
+.collab-hero-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px}
+.collab-host-banner{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:12px 14px;background:#263322;border:2px solid var(--accent)}
+.collab-qr-wrap{background:#fff;padding:6px;border:2px solid var(--line);display:inline-flex;flex-direction:column;align-items:center;gap:4px}
+.collab-qr-wrap canvas{display:block;image-rendering:pixelated}
+.collab-room-code{font-family:ui-monospace,Consolas,monospace;font-size:22px;font-weight:700;letter-spacing:4px;color:var(--accent2);background:#151515;border:2px solid var(--line);padding:4px 12px;display:inline-block}
+.collab-p2p-card-img{width:56px;height:56px;image-rendering:pixelated;background:#222;border:1px solid var(--line);object-fit:contain}
+.collab-details summary{cursor:pointer;font-size:12px;color:var(--txt2);user-select:none;padding:4px 0}
+

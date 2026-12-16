@@ -40,11 +40,17 @@ import java.nio.charset.StandardCharsets;
 public class MainActivity extends Activity {
 
     private static final String START_URL = "https://lyingice.github.io/ClastarStudio/";
+    private static final String PREF_NAME = "pw_android_prefs";
+    private static final String KEY_TEAM_URL = "team_site_url";
     private static final int REQ_FILE = 1001;
 
     private WebView web;
     private ValueCallback<Uri[]> pendingFiles;
     private String hookJs = "";
+    private String activeStartUrl = START_URL;
+    private String allowedTeamHost = "";
+    private String allowedTeamScheme = "";
+    private long lastBackPressMs = 0L;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -54,6 +60,10 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#1a1a1a"));
+        try {
+            getWindow().setStatusBarColor(Color.parseColor("#1a1a1a"));
+            getWindow().setNavigationBarColor(Color.parseColor("#1a1a1a"));
+        } catch (Exception ignored) {}
 
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#1a1a1a"));
@@ -78,14 +88,25 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         web.addJavascriptInterface(new Bridge(), "PWAndroid");
 
+        String savedTeam = getSharedPreferences(PREF_NAME, MODE_PRIVATE).getString(KEY_TEAM_URL, "");
+        if (isAllowedTeamUrl(savedTeam)) {
+            Uri parsedTeam = Uri.parse(savedTeam);
+            activeStartUrl = savedTeam;
+            allowedTeamHost = parsedTeam.getHost().toLowerCase();
+            allowedTeamScheme = parsedTeam.getScheme().toLowerCase();
+        }
+
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                String scheme = u.getScheme() == null ? "" : u.getScheme();
-                String host = u.getHost() == null ? "" : u.getHost();
+                String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+                String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
                 boolean isHttp = "http".equals(scheme) || "https".equals(scheme);
                 if (isHttp && host.endsWith("github.io")) return false;
+                if (isHttp && !allowedTeamHost.isEmpty() && host.equals(allowedTeamHost)
+                        && (allowedTeamScheme.isEmpty() || scheme.equals(allowedTeamScheme))) return false;
+                if ("http".equals(scheme) && isPrivateLanHost(host)) return false;
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
                 return true;
             }
@@ -147,7 +168,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
-        web.loadUrl(START_URL);
+        web.loadUrl(activeStartUrl);
     }
 
     @Override
@@ -175,11 +196,18 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (web != null && web.canGoBack()) { web.goBack(); return; }
+        long now = System.currentTimeMillis();
+        if (now - lastBackPressMs > 2000L) {
+            lastBackPressMs = now;
+            toast("再按一次返回退出像素工坊");
+            return;
+        }
         super.onBackPressed();
     }
 
     @Override
     protected void onPause() {
+        CookieManager.getInstance().flush();
         if (web != null) web.onPause();
         super.onPause();
     }
@@ -187,7 +215,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (web != null) web.onResume();
+        if (web != null) {
+            web.onResume();
+            web.evaluateJavascript("try{window.dispatchEvent(new Event('pw-app-resume'));}catch(e){}", null);
+        }
     }
 
     @Override
@@ -243,6 +274,58 @@ public class MainActivity extends Activity {
             final String m = msg == null ? "" : msg;
             runOnUiThread(() -> toast(m));
         }
+
+        @JavascriptInterface
+        public String getTeamSiteUrl() {
+            return getSharedPreferences(PREF_NAME, MODE_PRIVATE).getString(KEY_TEAM_URL, "");
+        }
+
+        @JavascriptInterface
+        public boolean setTeamSiteUrl(String rawUrl) {
+            String clean = rawUrl == null ? "" : rawUrl.trim();
+            if (clean.isEmpty()) {
+                getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().remove(KEY_TEAM_URL).apply();
+                allowedTeamHost = "";
+                allowedTeamScheme = "";
+                activeStartUrl = START_URL;
+                runOnUiThread(() -> { if (web != null) web.loadUrl(START_URL); });
+                return true;
+            }
+            if (!isAllowedTeamUrl(clean)) return false;
+            Uri parsed = Uri.parse(clean);
+            getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().putString(KEY_TEAM_URL, clean).apply();
+            allowedTeamHost = parsed.getHost().toLowerCase();
+            allowedTeamScheme = parsed.getScheme().toLowerCase();
+            activeStartUrl = clean;
+            runOnUiThread(() -> { if (web != null) web.loadUrl(clean); });
+            return true;
+        }
+    }
+
+    private static boolean isAllowedTeamUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        Uri u = Uri.parse(raw);
+        String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+        String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
+        if (host.isEmpty()) return false;
+        if ("https".equals(scheme)) return true;
+        return "http".equals(scheme) && isPrivateLanHost(host);
+    }
+
+    private static boolean isPrivateLanHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        if ("localhost".equals(host) || "127.0.0.1".equals(host) || host.endsWith(".local")) return true;
+        if (host.startsWith("10.") || host.startsWith("192.168.")) return true;
+        if (host.startsWith("172.")) {
+            String[] parts = host.split("\\.");
+            if (parts.length == 4) {
+                try {
+                    int b = Integer.parseInt(parts[1]);
+                    return b >= 16 && b <= 31;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return false;
     }
 
     private static String sanitize(String name) {
@@ -283,14 +366,17 @@ public class MainActivity extends Activity {
     }
 
     private void showNetworkError(String detail) {
+        String resetBtn = !START_URL.equals(activeStartUrl)
+                ? "<a href='" + START_URL + "' style='margin-left:10px;background:#3a3a3a'>回到默认工作台</a>"
+                : "";
         String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<style>body{background:#1a1a1a;color:#eaeaea;font-family:system-ui,'Microsoft YaHei',sans-serif;"
                 + "padding:32px 22px;line-height:1.9}h3{margin:0 0 10px;font-size:17px}p{font-size:13.5px;color:#b9b9b9}"
                 + "small{display:block;margin-top:14px;color:#6f6f6f;font-size:11.5px;word-break:break-all}"
                 + "a{display:inline-block;margin-top:22px;background:#4c9a2a;color:#fff;text-decoration:none;"
                 + "padding:11px 22px;font-size:14px}</style></head><body>"
-                + "<h3>打不开页面</h3><p>请检查手机网络后重试。</p>"
-                + "<a href='" + START_URL + "'>重新加载</a>"
+                + "<h3>打不开页面</h3><p>请检查手机网络或局域网协作主机是否已开启后重试。</p>"
+                + "<a href='" + escapeHtml(activeStartUrl) + "'>重新加载</a>" + resetBtn
                 + "<small>" + escapeHtml(detail) + "</small></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }

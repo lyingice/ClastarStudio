@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "roles": {
+    "owner": {
+      "description": "Workspace administrator with full management and review permissions.",
+      "permissions": [
+        "workspace.read",
+        "workspace.manage",
+        "member.invite",
+        "member.update_role",
+        "member.remove",
+        "card.create",
+        "card.archive",
+        "revision.create",
+        "revision.read",
+        "artifact.download.delivery",
+        "artifact.download.source",
+        "comment.read.team",
+        "comment.create.team",
+        "review.decide",
+        "release.publish",
+        "release.withdraw",
+        "share.create",
+        "share.revoke",
+        "agent_grant.create_workspace"
+      ]
+    },
+    "reviewer": {
+      "description": "Can view, edit, submit revisions, review, approve/request changes, and publish/withdraw releases.",
+      "permissions": [
+        "workspace.read",
+        "card.create",
+        "revision.create",
+        "revision.read",
+        "artifact.download.delivery",
+        "artifact.download.source",
+        "comment.read.team",
+        "comment.create.team",
+        "review.decide",
+        "release.publish",
+        "release.withdraw",
+        "agent_grant.create_workspace"
+      ]
+    },
+    "editor": {
+      "description": "Can view workspace, edit, submit revisions, comment, and download team-visible artifacts.",
+      "permissions": [
+        "workspace.read",
+        "card.create",
+        "revision.create",
+        "revision.read",
+        "artifact.download.delivery",
+        "artifact.download.source",
+        "comment.read.team",
+        "comment.create.team",
+        "agent_grant.create_workspace"
+      ]
+    },
+    "viewer": {
+      "description": "Can browse team-visible revisions and team comments, download delivery artifacts; source download requires explicit allowSource flag.",
+      "permissions": [
+        "workspace.read",
+        "revision.read",
+        "artifact.download.delivery",
+        "comment.read.team",
+        "agent_grant.create_workspace"
+      ],
+      "conditionalPermissions": {
+        "artifact.download.source": "membership.allow_source_download == true"
+      }
+    },
+    "card_guest": {
+      "description": "External logged-in guest granted access to a single pinned (cardId, revisionId) via card share.",
+      "permissions": [
+        "share.read",
+        "artifact.download.delivery"
+      ],
+      "conditionalPermissions": {
+        "artifact.download.source": "share.allow_source_download == true",
+        "comment.read.share": "share.allow_comments == true",
+        "comment.create.share": "share.allow_comments == true",
+        "agent_grant.create_share": "share.revision_is_released == true"
+      }
+    },
+    "agent": {
+      "description": "Read-only delivery client scoped by revocable agent grant to published releases only.",
+      "permissions": [
+        "agent.assets.search",
+        "agent.assets.read",
+        "artifact.download.delivery"
+      ],
+      "prohibited": [
+        "artifact.download.source",
+        "comment.read.team",
+        "comment.read.share",
+        "revision.read.unreleased"
+      ]
+    }
+  },
+  "limits": {
+    "maxObjectBytes": 33554432,
+    "maxMcmetaBytes": 65536,
+    "maxPngPixels": 16777216,
+    "maxFrames": 64,
+    "uploadLeaseHours": 24,
+    "defaultAgentGrantDays": 30,
+    "eventsDefaultLimit": 100,
+    "eventsMaxLimit": 500
+  },
+  "errorCodes": [
+    "UNAUTHORIZED",
+    "FORBIDDEN",
+    "CSRF_INVALID",
+    "ORIGIN_MISMATCH",
+    "NOT_FOUND",
+    "VALIDATION_ERROR",
+    "HEAD_CONFLICT",
+    "IDEMPOTENCY_KEY_REUSED",
+    "CURSOR_EXPIRED",
+    "RELEASE_WITHDRAWN",
+    "RESOURCE_LOCATION_CONFLICT",
+    "REVIEW_CONFLICT",
+    "UPLOAD_EXPIRED",
+    "UPLOAD_MISMATCH",
+    "LAST_OWNER_PROTECTED",
+    "PAYLOAD_TOO_LARGE"
+  ],
+  "events": [
+    { "type": "member.joined", "payloadFields": ["userId", "role"] },
+    { "type": "member.updated", "payloadFields": ["userId", "role", "allowSourceDownload"] },
+    { "type": "member.removed", "payloadFields": ["userId"] },
+    { "type": "card.created", "payloadFields": ["cardId", "kind", "title"] },
+    { "type": "revision.created", "payloadFields": ["cardId", "revisionId", "parentRevisionId", "authorId"] },
+    { "type": "comment.created", "payloadFields": ["cardId", "revisionId", "commentId", "audience"] },
+    { "type": "review.updated", "payloadFields": ["cardId", "revisionId", "status", "reviewerId"] },
+    { "type": "release.published", "payloadFields": ["cardId", "revisionId", "resourceLocation", "publishedBy"] },
+    { "type": "release.withdrawn", "payloadFields": ["cardId", "revisionId", "withdrawnBy"] },
+    { "type": "share.created", "payloadFields": ["shareId", "cardId", "revisionId"] },
+    { "type": "share.revoked", "payloadFields": ["shareId", "cardId", "revisionId"] }
+  ]
+}

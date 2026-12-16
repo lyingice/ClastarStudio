@@ -1,5 +1,5 @@
 /* 像素工坊 PWA：离线缓存。发布新版本时把 CACHE 的版本号一起改掉。 */
-const CACHE = 'pixel-workshop-v1.1.5';
+const CACHE = 'pixel-workshop-v1.2.0';
 const ASSETS = [
   './src/vendor/three.min.js',
   './src/shell/structure-nbt.js',
@@ -9,6 +9,7 @@ const ASSETS = [
   './styles/color-picker.css',
   './styles/sidebar.css',
   './styles/variants.css',
+  './styles/slicer.css',
   './styles/shortcuts.css',
   './styles/plugins.css',
   './styles/assets.css',
@@ -33,11 +34,13 @@ const ASSETS = [
   './src/shell/plugins.js',
   './src/shell/entity-profiles.js',
   './src/shell/assets.js',
+  './src/shell/assets-blocks.js',
   './src/shell/models-create.js',
   './src/shell/model-view.js',
   './src/shell/models.js',
   './src/shell/updates.js',
   './src/shell/variants.js',
+  './src/shell/slicer.js',
   './src/shell/recent-colors.js',
   './src/shell/download-settings.js',
   './src/shell/editors.js',
@@ -59,9 +62,14 @@ const ASSETS = [
   './src/shell/sidebar.js',
   './styles/mod-workspace.css',
   './styles/mcp-texture-preview.css',
+  './styles/collab.css',
   './src/shell/mod-workspace-fs.js',
   './src/shell/mod-workspace-ui.js',
   './src/shell/mod-workspace.js',
+  './src/shell/collab-store.js',
+  './src/shell/collab-sync.js',
+  './src/shell/collab-p2p.js',
+  './src/shell/collab-ui.js',
   './src/shell/init.js',
   './plugin.json',
   './plugins/catalog.json',

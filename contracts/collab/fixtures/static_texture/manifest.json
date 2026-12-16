@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "kind": "minecraft.texture",
+  "title": "海蓝结晶",
+  "resourceLocation": "examplemod:item/sea_crystal",
+  "size": {
+    "width": 16,
+    "height": 16
+  },
+  "animation": null,
+  "artifacts": {
+    "source": {
+      "format": "pw-texture-source-v1",
+      "sha256": "d596749d6da2c3583b87b685d2486a95baab40e8b04d5e885153fd45b403b336",
+      "size": 1198
+    },
+    "texture": {
+      "format": "png",
+      "sha256": "6c1acc47f960afd40608474c08ee4b7cf77a9acb21755bdd7731ba4fa91dc555",
+      "size": 154
+    }
+  },
+  "note": "静态半透明多层夹具"
+}

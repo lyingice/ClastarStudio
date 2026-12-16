@@ -1,0 +1,616 @@
+openapi: 3.1.0
+info:
+  title: ClastarStudio Collaboration API
+  version: 1.0.0
+  description: >
+    Multi-user collaboration, review, release, single-card share, and read-only PC Agent
+    asset delivery API for Pixel Workshop (ClastarStudio).
+servers:
+  - url: /api/collab/v1
+    description: Same-origin reverse-proxied collaboration API
+security:
+  - sessionCookie: []
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: clastar_collab_session
+    agentBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: clastar_agent_token
+  parameters:
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CardId:
+      name: cardId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RevisionId:
+      name: revisionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ArtifactKind:
+      name: kind
+      in: path
+      required: true
+      schema: { type: string, enum: [source, texture, animationMeta] }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, minLength: 8, maxLength: 128 }
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      schema: { type: string }
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [code, message, details]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object, additionalProperties: true }
+    InstanceInfo:
+      type: object
+      required: [instanceId, apiVersion, authModes, limits]
+      properties:
+        instanceId: { type: string, format: uuid }
+        apiVersion: { type: string }
+        authModes:
+          type: array
+          items: { type: string }
+        limits:
+          type: object
+          additionalProperties: { type: integer }
+    SessionInfo:
+      type: object
+      required: [authenticated, instanceId]
+      properties:
+        authenticated: { type: boolean }
+        instanceId: { type: string, format: uuid }
+        csrfToken: { type: [string, 'null'] }
+        user:
+          type: [object, 'null']
+          properties:
+            id: { type: string, format: uuid }
+            email: { type: [string, 'null'] }
+            displayName: { type: string }
+            issuer: { type: string }
+            subject: { type: string }
+    WorkspaceSummary:
+      type: object
+      required: [id, name, role, allowSourceDownload, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        role: { type: string, enum: [owner, reviewer, editor, viewer] }
+        allowSourceDownload: { type: boolean }
+        createdAt: { type: string, format: date-time }
+    CardSummary:
+      type: object
+      required: [id, workspaceId, kind, title, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        kind: { type: string, enum: [minecraft.texture] }
+        title: { type: string }
+        resourceLocation: { type: [string, 'null'] }
+        headRevisionId: { type: [string, 'null'], format: uuid }
+        releasedRevisionId: { type: [string, 'null'], format: uuid }
+        headReviewStatus: { type: [string, 'null'], enum: [pending, approved, changes_requested, null] }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    RevisionManifest:
+      $ref: './manifest.schema.json'
+    RevisionDetail:
+      type: object
+      required: [id, workspaceId, cardId, authorId, manifest, reviewStatus, released, withdrawn, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        cardId: { type: string, format: uuid }
+        parentRevisionId: { type: [string, 'null'], format: uuid }
+        authorId: { type: string, format: uuid }
+        authorName: { type: string }
+        manifest: { $ref: '#/components/schemas/RevisionManifest' }
+        reviewStatus: { type: string, enum: [pending, approved, changes_requested] }
+        released: { type: boolean }
+        withdrawn: { type: boolean }
+        assetRef: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+    WorkspaceEvent:
+      type: object
+      required: [seq, workspaceId, type, actorId, payload, createdAt]
+      properties:
+        seq: { type: integer }
+        workspaceId: { type: string, format: uuid }
+        type: { type: string }
+        actorId: { type: string, format: uuid }
+        payload: { type: object, additionalProperties: true }
+        createdAt: { type: string, format: date-time }
+    CommentItem:
+      type: object
+      required: [id, cardId, revisionId, authorId, authorName, audience, body, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        cardId: { type: string, format: uuid }
+        revisionId: { type: string, format: uuid }
+        authorId: { type: string, format: uuid }
+        authorName: { type: string }
+        audience: { type: string }
+        body: { type: string }
+        frameIndex: { type: [integer, 'null'] }
+        x: { type: [integer, 'null'] }
+        y: { type: [integer, 'null'] }
+        createdAt: { type: string, format: date-time }
+paths:
+  /instance:
+    get:
+      summary: Get collaboration instance identity and limits
+      security: []
+      responses:
+        '200':
+          description: Instance metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InstanceInfo' }
+  /session:
+    get:
+      summary: Get current authenticated user session and CSRF token
+      security: []
+      responses:
+        '200':
+          description: Session metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionInfo' }
+  /auth/oidc/login:
+    get:
+      summary: Start OIDC Authorization Code + PKCE login flow
+      security: []
+      responses:
+        '302': { description: Redirect to OIDC identity provider }
+  /auth/oidc/callback:
+    get:
+      summary: Handle OIDC callback validating state, nonce, and PKCE
+      security: []
+      responses:
+        '302': { description: Set HttpOnly Secure SameSite=Lax cookie and redirect }
+  /auth/logout:
+    post:
+      summary: Revoke current browser session cookie
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Logged out }
+  /auth/device/start:
+    post:
+      summary: Start short-lived device authorization flow for desktop/CLI clients
+      security: []
+      responses:
+        '201': { description: Device code and human verification code issued }
+  /auth/device/approve:
+    post:
+      summary: Approve a pending device authorization code as the logged-in browser user
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Device authorization approved }
+  /auth/device/poll:
+    post:
+      summary: Poll device authorization status (returns credential once when approved)
+      security: []
+      responses:
+        '200': { description: Pending, approved, consumed, or expired status }
+  /workspaces:
+    get:
+      summary: List workspaces for the current user
+      responses:
+        '200':
+          description: Workspaces list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    items: { $ref: '#/components/schemas/WorkspaceSummary' }
+    post:
+      summary: Create a shared workspace
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        '201':
+          description: Workspace created
+  /workspaces/{workspaceId}/invitations:
+    post:
+      summary: Issue a workspace membership invitation bound to a verified email
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: { type: string, format: email }
+                role: { type: string, enum: [owner, reviewer, editor, viewer] }
+                allowSourceDownload: { type: boolean, default: false }
+                expiresInHours: { type: integer, minimum: 1, maximum: 720, default: 168 }
+      responses:
+        '201': { description: Invitation created }
+  /invitations/{inviteId}/accept:
+    post:
+      summary: Accept a workspace invitation as the logged-in user
+      parameters:
+        - name: inviteId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Membership activated }
+  /workspaces/{workspaceId}/members/{userId}:
+    patch:
+      summary: Update a workspace member role (owner only; last owner protected)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Membership updated }
+    delete:
+      summary: Remove a workspace member (owner only; last owner protected)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Member removed }
+  /workspaces/{workspaceId}/snapshot:
+    get:
+      summary: Fetch consistent workspace cards, members, review states, and event cursor
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200': { description: Workspace snapshot with cursor }
+  /workspaces/{workspaceId}/events:
+    get:
+      summary: Pull strictly ascending workspace events after cursor
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: after
+          in: query
+          required: true
+          schema: { type: integer, minimum: 0 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200': { description: Ascending events, nextCursor, hasMore }
+        '410': { description: CURSOR_EXPIRED }
+  /workspaces/{workspaceId}/stream:
+    get:
+      summary: Server-Sent Events lightweight wakeup stream (clients still pull via cursor)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200': { description: text/event-stream wakeup notifications }
+  /workspaces/{workspaceId}/uploads:
+    post:
+      summary: Allocate an upload lease or reuse an existing validated workspace blob
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, sha256, size]
+              properties:
+                kind: { type: string, enum: [source, texture, animationMeta] }
+                sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                size: { type: integer, minimum: 1 }
+      responses:
+        '201': { description: Upload lease or reusable validated upload record }
+  /workspaces/{workspaceId}/uploads/{uploadId}/content:
+    put:
+      summary: Stream raw bytes for an upload lease with SHA-256 and media validation
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Upload validated and persisted }
+  /workspaces/{workspaceId}/cards:
+    post:
+      summary: Create a card (optionally committing the initial revision atomically)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201': { description: Card created }
+  /workspaces/{workspaceId}/cards/{cardId}/revisions:
+    post:
+      summary: Commit an immutable revision with optimistic baseRevisionId check and idempotency
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201': { description: Revision created }
+        '409': { description: HEAD_CONFLICT or IDEMPOTENCY_KEY_REUSED }
+  /workspaces/{workspaceId}/cards/{cardId}/revisions/{revisionId}:
+    get:
+      summary: Fetch pinned revision metadata, review state, comments, and artifacts
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+      responses:
+        '200': { description: Revision details }
+  /workspaces/{workspaceId}/cards/{cardId}/revisions/{revisionId}/artifacts/{kind}:
+    get:
+      summary: Stream an authorized revision artifact (Cache-Control private, no-store)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+        - $ref: '#/components/parameters/ArtifactKind'
+      responses:
+        '200': { description: Raw artifact stream }
+  /workspaces/{workspaceId}/cards/{cardId}/revisions/{revisionId}/comments:
+    get:
+      summary: List team comments on a revision
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+      responses:
+        '200': { description: Comment list }
+    post:
+      summary: Post a team comment optionally pinned to (frameIndex, x, y)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201': { description: Comment created }
+  /workspaces/{workspaceId}/cards/{cardId}/revisions/{revisionId}/review:
+    put:
+      summary: Submit approve or changes_requested bound to expected review status
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { description: Review updated }
+  /workspaces/{workspaceId}/cards/{cardId}/revisions/{revisionId}/assignee:
+    patch:
+      summary: Assign or clear a reviewer for a revision
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Reviewer assignee updated }
+  /workspaces/{workspaceId}/cards/{cardId}/conflict-branches:
+    get:
+      summary: List server-preserved conflict branches for a card
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+      responses:
+        '200': { description: Conflict branches list }
+    post:
+      summary: Preserve a conflicting edit as a server-side conflict branch
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '201': { description: Conflict branch created }
+  /workspaces/{workspaceId}/cards/{cardId}/conflict-branches/{branchId}:
+    patch:
+      summary: Mark a conflict branch as open, resolved, or discarded
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - name: branchId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Conflict branch status updated }
+  /workspaces/{workspaceId}/cards/{cardId}/release:
+    put:
+      summary: Publish approved head revision for engineering and Agent use
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { description: Release published }
+  /workspaces/{workspaceId}/cards/{cardId}/releases/{revisionId}:
+    delete:
+      summary: Withdraw a published release (retains audit record; pinned refs return 410)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Release withdrawn }
+  /workspaces/{workspaceId}/cards/{cardId}/shares:
+    post:
+      summary: Create an account-bound single-card pinned-revision share (owner only)
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201': { description: Card share created }
+  /card-shares/{shareId}:
+    get:
+      summary: View a single-card share as the invited account
+      parameters:
+        - name: shareId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Share view with pinned revision and isolated share comments }
+    delete:
+      summary: Revoke a single-card share
+      parameters:
+        - name: shareId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Share revoked }
+  /card-shares/{shareId}/artifacts/{kind}:
+    get:
+      summary: Download an allowed artifact from a single-card share
+      parameters:
+        - name: shareId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/ArtifactKind'
+      responses:
+        '200': { description: Raw artifact stream }
+  /card-shares/{shareId}/comments:
+    post:
+      summary: Post a comment in a share-isolated thread (when allowComments is true)
+      parameters:
+        - name: shareId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201': { description: Share comment created }
+  /agent-grants:
+    get:
+      summary: List current user's Agent grants
+      responses:
+        '200': { description: Active and revoked Agent grants (no plaintext tokens) }
+    post:
+      summary: Create a scoped, revocable Agent grant returning token once
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '201': { description: Grant created with one-time plaintext token }
+  /agent-grants/{grantId}:
+    delete:
+      summary: Revoke an Agent grant immediately
+      parameters:
+        - name: grantId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { description: Grant revoked }
+  /agent/assets:
+    get:
+      summary: Search published engineering assets within Agent grant scope
+      security:
+        - agentBearer: []
+      parameters:
+        - name: workspaceId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: resourceLocation
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200': { description: Paginated published assets }
+  /agent/assets/{workspaceId}/{cardId}/{revisionId}:
+    get:
+      summary: Resolve a pinned published revision for Agent delivery
+      security:
+        - agentBearer: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+      responses:
+        '200': { description: Pinned published asset metadata and artifact digests }
+        '410': { description: RELEASE_WITHDRAWN }
+  /agent/assets/{workspaceId}/{cardId}/{revisionId}/artifacts/{kind}:
+    get:
+      summary: Download engineering delivery artifact (texture or animationMeta only; source forbidden)
+      security:
+        - agentBearer: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: '#/components/parameters/CardId'
+        - $ref: '#/components/parameters/RevisionId'
+        - name: kind
+          in: path
+          required: true
+          schema: { type: string, enum: [texture, animationMeta] }
+      responses:
+        '200': { description: Raw engineering delivery artifact }
+        '410': { description: RELEASE_WITHDRAWN }

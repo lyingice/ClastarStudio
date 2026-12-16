@@ -6,10 +6,11 @@
 
 const SIDEBAR_KEY = 'pixelWorkshop_sidebar_v1';
 const SIDEBAR_DEFAULTS = {
-  leftWidth: 216,
+  leftWidth: 212,
   rightWidth: 190,
   leftOff: false,
   rightOff: false,
+  compact: false,
   groups: {},
   mobileSection: 'workspaces'
 };
@@ -24,7 +25,8 @@ function sidebarLoadPrefs(){
     out.rightWidth = Math.max(168, Math.min(300, +out.rightWidth || SIDEBAR_DEFAULTS.rightWidth));
     out.leftOff = !!out.leftOff;
     out.rightOff = !!out.rightOff;
-    out.mobileSection = ['workspaces','tools','library'].includes(out.mobileSection) ? out.mobileSection : 'workspaces';
+    out.compact = !!out.compact;
+    out.mobileSection = ['workspaces','collab','tools','library'].includes(out.mobileSection) ? out.mobileSection : 'workspaces';
     return out;
   }catch(e){ return Object.assign({}, SIDEBAR_DEFAULTS, {groups:{}}); }
 }
@@ -58,6 +60,12 @@ function sidebarApplyPrefs(){
   sidebarApplyWidths();
   ws.classList.toggle('left-off', !!sidebarPrefs.leftOff);
   ws.classList.toggle('right-off', !!sidebarPrefs.rightOff);
+  document.body.classList.toggle('compact-ui', !!sidebarPrefs.compact);
+  const densBtn = document.getElementById('btnDensity');
+  if(densBtn){
+    densBtn.classList.toggle('pri', !!sidebarPrefs.compact);
+    densBtn.textContent = sidebarPrefs.compact ? '舒适视图' : '紧凑视图';
+  }
   document.querySelectorAll('[data-rail-group]').forEach(group => {
     const key = group.dataset.railGroup;
     const folded = !!sidebarPrefs.groups[key];
@@ -83,7 +91,7 @@ function sidebarToggleFold(key){
 }
 
 function sidebarSetMobileSection(name, save = true){
-  if(!['workspaces','tools','library'].includes(name)) name = 'workspaces';
+  if(!['workspaces','collab','tools','library'].includes(name)) name = 'workspaces';
   if(sidebarPrefs) sidebarPrefs.mobileSection = name;
   document.querySelectorAll('[data-mobile-rail]').forEach(btn => {
     btn.classList.toggle('on', btn.dataset.mobileRail === name);
@@ -257,6 +265,13 @@ function sidebarBindQuick(){
     }
   });
   bind('quickRecentAll', sidebarOpenRecentView);
+  bind('collabRailOpen', () => { closeDrawers(); if(typeof PWCollab !== 'undefined') PWCollab.openCollabTab(); });
+  bind('btnDensity', () => {
+    sidebarPrefs = sidebarPrefs || sidebarLoadPrefs();
+    sidebarSavePrefs({ compact: !sidebarPrefs.compact });
+    sidebarApplyPrefs();
+    toast(sidebarPrefs.compact ? '已切换为紧凑高密度视图' : '已切换为标准舒适视图');
+  });
   const recent = document.getElementById('quickRecent');
   if(recent){
     recent.addEventListener('click', e => {

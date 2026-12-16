@@ -222,8 +222,76 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(chunk)
             self.wfile.flush()
 
+    def _collab_upstream(self):
+        raw = os.environ.get('CLASTAR_COLLAB_UPSTREAM', '').strip().rstrip('/')
+        if not raw:
+            return None
+        parsed = urllib.parse.urlsplit(raw)
+        if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            return None
+        return raw
+
+    def _proxy_collab(self, method):
+        upstream = self._collab_upstream()
+        if not upstream:
+            self._send_json(503, {'code': 'COLLAB_NOT_CONFIGURED', 'message': 'CLASTAR_COLLAB_UPSTREAM is not configured.', 'details': {}})
+            return
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except (TypeError, ValueError):
+            self._send_json(400, {'code': 'VALIDATION_ERROR', 'message': 'invalid content-length', 'details': {}})
+            return
+        if length < 0 or length > DSH_MAX_BODY_BYTES + 1024 * 1024:
+            self._send_json(413, {'code': 'PAYLOAD_TOO_LARGE', 'message': 'request body too large', 'details': {}})
+            return
+        body = self.rfile.read(length) if length else None
+        fwd_headers = {}
+        for h in ('Content-Type', 'Accept', 'Cookie', 'Authorization', 'X-CSRF-Token', 'Idempotency-Key', 'Origin', 'Host'):
+            val = self.headers.get(h)
+            if val is not None:
+                fwd_headers[h] = val
+        target = upstream + self.path
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(_NoRedirect)
+        req = urllib.request.Request(target, data=body, headers=fwd_headers, method=method)
+        try:
+            resp = opener.open(req, timeout=UPSTREAM_TIMEOUT)
+            status = getattr(resp, 'status', None) or resp.getcode()
+            resp_headers = resp.headers
+            stream = resp
+        except urllib.error.HTTPError as err:
+            status = err.code
+            resp_headers = err.headers
+            stream = err
+        except Exception as exc:
+            self._send_json(502, {'code': 'UPSTREAM_UNREACHABLE', 'message': str(exc), 'details': {}})
+            return
+        try:
+            self.close_connection = True
+            self.send_response(status)
+            for k, v in resp_headers.items():
+                low = k.lower()
+                if low in HOP_BY_HOP_HEADERS:
+                    continue
+                self.send_header(k, v)
+            self.end_headers()
+            while True:
+                chunk = stream.read(16384)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        finally:
+            stream.close()
+
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path.startswith('/api/collab/v1/'):
+            self._proxy_collab('GET')
+            return
         if path == '/api/llm/health':
             loopback = _is_loopback(self.bound_host)
             lan_enabled = _lan_proxy_enabled()
@@ -259,6 +327,9 @@ class Handler(SimpleHTTPRequestHandler):
         self._response_started = False
         try:
             path = urllib.parse.urlsplit(self.path).path
+            if path.startswith('/api/collab/v1/'):
+                self._proxy_collab('POST')
+                return
             if path == '/api/llm':
                 self._handle_llm_proxy()
                 return
@@ -274,6 +345,27 @@ class Handler(SimpleHTTPRequestHandler):
                     self._send_json(500, {'error': 'internal error'})
                 except Exception:
                     pass
+
+    def do_PUT(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith('/api/collab/v1/'):
+            self._proxy_collab('PUT')
+            return
+        self._send_json(404, {'error': 'not found'})
+
+    def do_PATCH(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith('/api/collab/v1/'):
+            self._proxy_collab('PATCH')
+            return
+        self._send_json(404, {'error': 'not found'})
+
+    def do_DELETE(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith('/api/collab/v1/'):
+            self._proxy_collab('DELETE')
+            return
+        self._send_json(404, {'error': 'not found'})
 
     def _handle_dsh_get(self):
         if not _is_loopback(self.bound_host):

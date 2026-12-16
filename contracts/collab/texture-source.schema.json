@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clastar.studio/contracts/collab/texture-source.schema.json",
+  "title": "Pixel Workshop Texture Source v1 (pw-texture-source-v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "texSize", "animDoc"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "format": {
+      "type": "string",
+      "const": "pw-texture-source-v1"
+    },
+    "texSize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["w", "h", "frames"],
+      "properties": {
+        "w": { "type": "integer", "minimum": 1, "maximum": 2048 },
+        "h": { "type": "integer", "minimum": 1, "maximum": 2048 },
+        "frames": { "type": "integer", "minimum": 1, "maximum": 64 }
+      }
+    },
+    "animDoc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "w", "h", "frames", "layers"],
+      "properties": {
+        "v": { "type": "integer", "const": 1 },
+        "w": { "type": "integer", "minimum": 1, "maximum": 2048 },
+        "h": { "type": "integer", "minimum": 1, "maximum": 2048 },
+        "frames": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "curLayer": { "type": "integer", "minimum": 0 },
+        "curFrame": { "type": "integer", "minimum": 0 },
+        "columns": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "mcmeta": { "type": ["object", "null"] },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "cells"],
+            "properties": {
+              "name": { "type": "string", "maxLength": 120 },
+              "visible": { "type": "boolean" },
+              "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+              "blend": { "type": "string", "maxLength": 32 },
+              "clip": { "type": "boolean" },
+              "clipAll": { "type": "boolean" },
+              "cells": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["pal", "idx"],
+                      "properties": {
+                        "pal": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 256,
+                          "items": { "type": "string", "pattern": "^#[0-9a-fA-F]{8}$" }
+                        },
+                        "idx": { "type": "string", "minLength": 4 }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["raw"],
+                      "properties": {
+                        "raw": { "type": "string", "minLength": 4 }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "mcmeta": {
+      "type": ["object", "null"]
+    }
+  }
+}

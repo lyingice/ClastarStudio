@@ -2164,6 +2164,62 @@ def tool_clastar_preview_texture_variants(args):
     return _finish_texture_action('preview_texture_variants', submitted)
 
 
+def _load_collab_client():
+    import importlib.util
+    mod_name = '_clastar_collab_client_mod'
+    if mod_name in sys.modules:
+        return sys.modules[mod_name]
+    mod_path = pathlib.Path(__file__).resolve().parent / 'clastar_collab_client.py'
+    spec = importlib.util.spec_from_file_location(mod_name, mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _collab_tool_result(payload, is_error=False):
+    out = {
+        'content': [{'type': 'text', 'text': json.dumps(payload, ensure_ascii=False, indent=2)}],
+    }
+    if is_error:
+        out['isError'] = True
+    return out
+
+
+def tool_clastar_search_shared_assets(args):
+    client = _load_collab_client()
+    try:
+        res = client.search_shared_assets(
+            instance_id=args.get('instanceId'),
+            workspace_id=args.get('workspaceId'),
+            query=args.get('query'),
+            resource_location=args.get('resourceLocation'),
+            limit=args.get('limit', 25),
+            cursor=args.get('cursor'),
+        )
+        return _collab_tool_result(res)
+    except client.CollabClientError as exc:
+        return _collab_tool_result(exc.to_dict(), is_error=True)
+
+
+def tool_clastar_get_shared_asset(args):
+    client = _load_collab_client()
+    try:
+        res = client.get_shared_asset(args.get('assetRef'))
+        return _collab_tool_result(res)
+    except client.CollabClientError as exc:
+        return _collab_tool_result(exc.to_dict(), is_error=True)
+
+
+def tool_clastar_stage_shared_asset(args):
+    client = _load_collab_client()
+    try:
+        res = client.stage_shared_asset(args.get('assetRef'))
+        return _collab_tool_result(res)
+    except client.CollabClientError as exc:
+        return _collab_tool_result(exc.to_dict(), is_error=True)
+
+
 TOOLS = [
     {
         'name': 'list_studio_assets',
@@ -2291,6 +2347,46 @@ TOOLS = [
             },
         },
     },
+    {
+        'name': 'clastar_search_shared_assets',
+        'description': 'Search currently published engineering assets within the authorized ClastarStudio collaboration scope. Works even when the workshop browser tab is closed.',
+        'inputSchema': {
+            'type': 'object',
+            'additionalProperties': False,
+            'properties': {
+                'instanceId': {'type': 'string', 'description': 'Optional collaboration instance UUID (defaults to configured default instance)'},
+                'workspaceId': {'type': 'string', 'description': 'Optional workspace UUID filter'},
+                'query': {'type': 'string', 'description': 'Optional search text matching title or resourceLocation'},
+                'resourceLocation': {'type': 'string', 'description': 'Optional exact Minecraft resourceLocation filter (namespace:path)'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 25},
+                'cursor': {'type': 'string', 'description': 'Pagination cursor from previous response'},
+            },
+        },
+    },
+    {
+        'name': 'clastar_get_shared_asset',
+        'description': 'Resolve a pinned published assetRef (clastar://asset/{instanceId}/{workspaceId}/{cardId}/{revisionId}) to release metadata, SHA-256 digests, and suggested Minecraft resource paths.',
+        'inputSchema': {
+            'type': 'object',
+            'required': ['assetRef'],
+            'additionalProperties': False,
+            'properties': {
+                'assetRef': {'type': 'string', 'description': 'Pinned asset reference URI: clastar://asset/{instanceId}/{workspaceId}/{cardId}/{revisionId}'},
+            },
+        },
+    },
+    {
+        'name': 'clastar_stage_shared_asset',
+        'description': 'Download and SHA-256 verify published PNG and optional .png.mcmeta for a pinned assetRef into the pre-configured CLASTAR_COLLAB_STAGE_DIR staging root, returning a relative receipt path and digests.',
+        'inputSchema': {
+            'type': 'object',
+            'required': ['assetRef'],
+            'additionalProperties': False,
+            'properties': {
+                'assetRef': {'type': 'string', 'description': 'Pinned asset reference URI: clastar://asset/{instanceId}/{workspaceId}/{cardId}/{revisionId}'},
+            },
+        },
+    },
 ]
 
 
@@ -2331,6 +2427,12 @@ def handle_message(msg):
             res = tool_clastar_get_texture_context(args)
         elif name == 'clastar_preview_texture_variants':
             res = tool_clastar_preview_texture_variants(args)
+        elif name == 'clastar_search_shared_assets':
+            res = tool_clastar_search_shared_assets(args)
+        elif name == 'clastar_get_shared_asset':
+            res = tool_clastar_get_shared_asset(args)
+        elif name == 'clastar_stage_shared_asset':
+            res = tool_clastar_stage_shared_asset(args)
         else:
             return {'jsonrpc': '2.0', 'id': msg_id, 'error': {'code': -32601, 'message': f'Unknown tool: {name}'}}
     elif method == 'resources/list':

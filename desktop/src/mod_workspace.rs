@@ -674,7 +674,10 @@ pub fn session_initialization_script(token: &str, origin: &str) -> String {
          path === "/api/local-packs" ||
          path.indexOf("/api/local-packs/") === 0 ||
          path === "/api/download-settings" ||
-         path.indexOf("/api/download-settings/") === 0);
+         path.indexOf("/api/download-settings/") === 0 ||
+         path === "/api/desktop-collab" ||
+         path.indexOf("/api/desktop-collab/") === 0 ||
+         path.indexOf("/api/collab/v1/") === 0);
     } catch (_) {
       return false;
     }

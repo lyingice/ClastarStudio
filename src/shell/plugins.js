@@ -22,13 +22,6 @@ const PWPlugins = (() => {
       icon:'anim',
       description:'把仓库里的动画纹理（或本地动画 PNG 条带）逐帧编码成 GIF，支持帧间隔、循环次数与整数倍缩放。',
       source:'plugins/gif-export/manifest.json'
-    },
-    {
-      id:'block-library',
-      name:'MC 方块素材库',
-      icon:'grid',
-      description:'读取本地原版资源或导入的 jar / ZIP，自动还原成等距 3D 方块，多选后导入工作区作为可编辑的方块卡片。',
-      source:'plugins/block-library/manifest.json'
     }
   ];
   const ALLOWED_PERMISSIONS = new Set(['library.read','library.write','zip.read','download','network']);
@@ -39,6 +32,8 @@ const PWPlugins = (() => {
   let installed = {};          // id -> { manifest, html, source, enabled, installedAt, versions? }
   const archives = new Map();
   const localPackSessions = new WeakMap();
+  const attachedHosts = new Map();
+  const pluginAssetBranches = new Set();
   let archiveSeq = 0;
   let centerPane = null;
   /* 插件 ZIP API 的硬上限：输入文件、目录规模、单次 text/data 协议总量。
@@ -81,6 +76,7 @@ const PWPlugins = (() => {
     Object.values(installed).forEach(p => {
       if(p.enabled === false) return;
       const m = p.manifest;
+      if(m.id === 'block-library') return; // 已转正为素材库内置「方块卡片」分支
       (Array.isArray(m.tools) ? m.tools : []).forEach(tool => {
         out.push({
           pluginId:m.id, id:tool.id, key:m.id + '::' + tool.id,
@@ -96,7 +92,56 @@ const PWPlugins = (() => {
     if(!p || p.enabled === false) return null;
     return (p.manifest.tools || []).find(t => t.id === toolId) || null;
   }
+  function syncPluginAssetBranches(){
+    if(typeof PWAssets === 'undefined' || typeof PWAssets.registerBranch !== 'function') return;
+    const nextIds = new Set();
+    Object.values(installed).forEach(p => {
+      if(!p || p.enabled === false || !p.manifest || !Array.isArray(p.manifest.assetBranches)) return;
+      const m = p.manifest;
+      m.assetBranches.forEach((br, idx) => {
+        if(!br || !br.id || !br.name) return;
+        const bid = String(br.id).trim();
+        if(!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(bid) || bid === 'textures' || bid === 'blocks') return;
+        nextIds.add(bid);
+        pluginAssetBranches.add(bid);
+        PWAssets.registerBranch({
+          id:bid,
+          name:br.name,
+          icon:br.icon || m.icon || 'box',
+          subtitle:br.description || m.description || '',
+          order:Number.isFinite(+br.order) ? +br.order : (50 + idx),
+          builtin:false,
+          badge:'扩展',
+          source:m.id,
+          mount(hostEl){
+            const fr = document.createElement('iframe');
+            fr.className = 'as-branch-frame';
+            fr.setAttribute('sandbox', 'allow-scripts allow-downloads');
+            fr.setAttribute('title', br.name);
+            fr.srcdoc = injectCSP(p.html, m.permissions || [], m.vendor || []);
+            hostEl.innerHTML = '';
+            hostEl.appendChild(fr);
+            const session = attachBuiltinHost(fr, {
+              plugin:p,
+              toolDef:{ id:br.toolId || bid, name:br.name, title:br.name },
+              payload:{ pluginId:m.id, toolId:br.toolId || bid, assetBranch:bid },
+              extraContext:{ embeddedInAssets:true, assetBranch:bid }
+            });
+            fr.addEventListener('load', () => sendHostReady(session));
+            return { destroy(){ detachBuiltinHost(fr); } };
+          }
+        });
+      });
+    });
+    for(const oldId of [...pluginAssetBranches]){
+      if(!nextIds.has(oldId)){
+        PWAssets.unregisterBranch(oldId);
+        pluginAssetBranches.delete(oldId);
+      }
+    }
+  }
   function refresh(){
+    syncPluginAssetBranches();
     if(typeof PWExtensions !== 'undefined') PWExtensions.renderShell();
     document.dispatchEvent(new CustomEvent('pw-plugins-change'));
   }
@@ -413,6 +458,11 @@ const PWPlugins = (() => {
     newTab('plugins', '扩展中心');
   }
   function openTool(pluginId, toolId, payload){
+    if(pluginId === 'block-library' && typeof PWAssets !== 'undefined' && typeof PWAssets.openBranch === 'function'){
+      PWAssets.openBranch('blocks');
+      toast('方块素材库已转正为素材库内置「方块卡片」分支');
+      return;
+    }
     const p = pluginOf(pluginId);
     if(!p){ toast('这个扩展还没有安装'); return; }
     if(p.enabled === false){ toast('扩展「' + p.manifest.name + '」已在扩展中心禁用'); return; }
@@ -452,13 +502,13 @@ const PWPlugins = (() => {
   }
   function apiContext(t, p){
     const hit = t.payload && t.payload.cardId ? findCardAnywhere(t.payload.cardId) : null;
-    return {
+    return Object.assign({
       plugin:{ id:p.manifest.id, name:p.manifest.name, version:p.manifest.version, official:!!p.manifest.official },
       apiVersion:1, theme:S.theme,
       workspace: currentWS() ? { id:currentWS().id, name:currentWS().name } : null,
       workspaces: WS.map(w => ({ id:w.id, name:w.name, count:cardCount(w), assetLibrary:!!w.assetLibrary })),
       card: hit ? { id:hit.card.id, name:hit.card.name, badge:hit.card.badge, create:hit.card.create || null } : null
-    };
+    }, t._extraContext || {});
   }
   function sendRaw(t, msg, transfer){
     try{ t._pluginFrame.contentWindow.postMessage(msg, '*', transfer || []); }catch(_){}
@@ -467,8 +517,8 @@ const PWPlugins = (() => {
     sendRaw(t, { __pwPluginHost:1, type, data:data || {} });
   }
   function sendHostReady(t){
-    const p = pluginOf(t.payload && t.payload.pluginId);
-    const toolDef = t.payload ? tool(t.payload.pluginId, t.payload.toolId) : null;
+    const p = t._virtualPlugin || pluginOf(t.payload && t.payload.pluginId);
+    const toolDef = t._virtualTool || (t.payload ? tool(t.payload.pluginId, t.payload.toolId) : null);
     sendRaw(t, {
       __pwPluginHost:1, type:'host-ready',
       plugin:p ? { id:p.manifest.id, name:p.manifest.name, version:p.manifest.version, official:!!p.manifest.official } : null,
@@ -476,6 +526,21 @@ const PWPlugins = (() => {
       payload:t.payload || {},
       context:apiContext(t, p || {manifest:{}})
     });
+  }
+  function attachBuiltinHost(fr, spec){
+    const session = {
+      _pluginFrame:fr,
+      _virtualPlugin:spec.plugin,
+      _virtualTool:spec.toolDef || null,
+      _builtinAssetHost:true,
+      _extraContext:spec.extraContext || null,
+      payload:spec.payload || {}
+    };
+    attachedHosts.set(fr, session);
+    return session;
+  }
+  function detachBuiltinHost(fr){
+    attachedHosts.delete(fr);
   }
   function mount(t, host){
     const p = pluginOf(t.payload && t.payload.pluginId);
@@ -860,7 +925,9 @@ const PWPlugins = (() => {
   }
   async function editTemporary(t, p, params){
     need(p, 'library.read');
-    const stillCurrent = () => activeTab() === t && !!t._pluginFrame?.isConnected && pluginOf(t.payload.pluginId) === p && p.enabled !== false;
+    const stillCurrent = () => t._builtinAssetHost
+      ? (activeTab()?.kind === 'assets' && !!t._pluginFrame?.isConnected)
+      : (activeTab() === t && !!t._pluginFrame?.isConnected && pluginOf(t.payload.pluginId) === p && p.enabled !== false);
     if(!stillCurrent()) throw new Error('请在当前素材扩展中打开临时编辑');
     if(params.card){
       openTemporaryCard('block', temporaryBlockCard(params.card));
@@ -871,7 +938,7 @@ const PWPlugins = (() => {
     return !!await openTemporaryTexture({name, url:params.data, mcmeta:params.mcmeta, anim:params.anim === true, stillCurrent});
   }
   async function apiCall(t, method, params){
-    const p = pluginOf(t.payload.pluginId);
+    const p = t._virtualPlugin || pluginOf(t.payload.pluginId);
     if(!p) throw new Error('扩展不存在');
     if(method === 'context.get') return apiContext(t, p);
     if(method === 'toast'){ toast(String(params.message || '')); return true; }
@@ -924,8 +991,12 @@ const PWPlugins = (() => {
       return await PWAssets.importPluginTextures(params.items || []);
     }
     if(method === 'assets.openLibrary'){
-      if(typeof PWAssets !== 'undefined' && PWAssets.open) PWAssets.open();
+      if(typeof PWAssets !== 'undefined' && PWAssets.open) PWAssets.open(params && params.branch);
       return true;
+    }
+    if(method === 'assets.listBranches'){
+      if(typeof PWAssets === 'undefined' || !PWAssets.branches) return { branches:[], active:'textures' };
+      return { branches:PWAssets.branches(), active:PWAssets.activeBranch() };
     }
     if(method === 'download'){
       need(p, 'download');
@@ -1042,7 +1113,13 @@ const PWPlugins = (() => {
   window.addEventListener('message', e => {
     const d = e.data;
     if(!d || d.__pwPluginHost !== 1) return;
-    const t = S.tabs.find(x => x.kind === 'plugin' && x._pluginFrame && x._pluginFrame.contentWindow === e.source);
+    let t = S.tabs.find(x => x.kind === 'plugin' && x._pluginFrame && x._pluginFrame.contentWindow === e.source);
+    if(!t){
+      for(const [fr, session] of attachedHosts.entries()){
+        if(!fr.isConnected){ attachedHosts.delete(fr); continue; }
+        if(fr.contentWindow === e.source){ t = session; break; }
+      }
+    }
     if(!t) return;
     if(d.type === 'ready'){ sendHostReady(t); return; }
     if(d.type === 'api'){ handleApi(t, d); }
@@ -1269,6 +1346,7 @@ const PWPlugins = (() => {
     installFromUrl, installFromManifestUrl, installFromZipBlob,
     installLocal, rollbackPlugin, previewApi, exportPlugin,
     setEnabled, remove, refresh, injectCSP,
+    attachBuiltinHost, detachBuiltinHost, sendHostReady,
     editorPanels, editorPanelOf, panelHTML, validateEditorPanels, validateManifest
   };
 })();

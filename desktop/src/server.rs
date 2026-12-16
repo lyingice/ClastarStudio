@@ -10,6 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
+use crate::collab;
+use crate::collab_host;
 use crate::download_settings;
 use crate::local_packs;
 use crate::mod_workspace::{self, Action, ApiError, Workspace};
@@ -88,6 +90,8 @@ pub(crate) fn start_with_listener(
     let session_token = new_session_token();
     let expected_host = format!("127.0.0.1:{port}");
     let expected_origin = format!("http://127.0.0.1:{port}");
+    let desktop_collab = Arc::new(collab::DesktopCollab::new(app_data_dir.clone()));
+    let embedded_host = Arc::new(collab_host::EmbeddedCollabHost::new(dist.clone(), app_data_dir.clone()));
     let local_packs = Arc::new(local_packs::LocalPacks::new(app_data_dir.clone()));
     let workspace = Arc::new(Workspace::new(app_data_dir));
 
@@ -156,6 +160,24 @@ pub(crate) fn start_with_listener(
                 local_packs::handle(
                     req,
                     Arc::clone(&local_packs),
+                    &expected_host,
+                    &expected_origin,
+                    &session_for_api,
+                );
+            } else if path == "/api/desktop-collab" || path.starts_with("/api/desktop-collab/") {
+                collab::handle_desktop_control(
+                    req,
+                    &path,
+                    Arc::clone(&desktop_collab),
+                    Arc::clone(&embedded_host),
+                    &expected_host,
+                    &expected_origin,
+                    &session_for_api,
+                );
+            } else if path.starts_with("/api/collab/v1/") {
+                collab::handle_proxy(
+                    req,
+                    Arc::clone(&desktop_collab),
                     &expected_host,
                     &expected_origin,
                     &session_for_api,

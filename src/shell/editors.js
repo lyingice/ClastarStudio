@@ -1247,6 +1247,8 @@ function injectEditorActions(fr, t){
       b.dataset.shell = act;
       b.title = act === 'save' ? (isModTexture ? '保存图层和动画草稿，不修改模组文件' : isPaint ? '把绘画结果应用回' + paintLabel + '材质' : temporary ? '另存到当前创作工作区，原素材不变' : '把编辑器里的内容写回这张卡')
         : act === 'apply-mod' ? '比较草稿和磁盘文件，确认后才应用到模组'
+        : act === 'collab-submit' ? '固定当前画布快照并提交到团队审阅队列'
+        : act === 'slice-atlas' ? '把当前画布发送到「大图拆卡」，批量拆成多张纹理或方块卡片'
         : act === 'color' ? '用当前画笔色打开色彩拓展'
         : act === 'library' ? '从仓库里选择一张已有纹理导入当前编辑器'
         : act === 'restore' ? '把画布与材质恢复为导入时的原始纹理（会先确认）'
@@ -1254,6 +1256,15 @@ function injectEditorActions(fr, t){
       b.addEventListener('click', () => {
         if(act === 'save'){ if(isPaint) applyPaint(t); else saveEditorTab(t); }
         else if(act === 'apply-mod') PWModWorkspace.applyEditor(t);
+        else if(act === 'collab-submit'){ if(typeof PWCollab !== 'undefined') PWCollab.submitFromEditorTab(t); }
+        else if(act === 'slice-atlas'){
+          if(typeof PWSlicer === 'undefined'){ toast('大图拆卡模块未加载'); return; }
+          try{
+            const cv = fr.contentWindow.CT.buildStripCanvas();
+            if(!cv) throw new Error('画布为空');
+            PWSlicer.open({ name:t.title || '画布图集', dataUrl:cv.toDataURL('image/png') });
+          }catch(err){ toast('发送画布到拆卡失败：' + (err && err.message || err)); }
+        }
         else if(act === 'color'){
           if(typeof PWExtensions !== 'undefined' && !PWExtensions.isEnabled('color-studio')){ toast('「色彩拓展」已在设置里关闭'); return; }
           openColorStudio();
@@ -1268,10 +1279,16 @@ function injectEditorActions(fr, t){
       row.appendChild(mk('色彩拓展', '', 'color'));
     }
     if(t.kind !== 'color') row.appendChild(mk('仓库素材', '', 'library'));
+    if(isTextureEditor(t.kind) && typeof PWSlicer !== 'undefined' && (typeof PWExtensions === 'undefined' || PWExtensions.isEnabled('atlas-slicer'))){
+      row.appendChild(mk('大图拆卡', '', 'slice-atlas'));
+    }
     row.appendChild(mk('还原', '', 'revert'));
     if(hasOriginal) row.appendChild(mk('恢复原图', '', 'restore'));
     const saveLabel = isModTexture ? '保存草稿' : isPaint ? '应用回' + paintLabel : temporary ? '保存为新卡片' : '保存回仓库';
     row.appendChild(mk(saveLabel, 'pri', 'save'));
+    if(isTextureEditor(t.kind) && typeof PWCollab !== 'undefined' && (PWCollab.isAvailable() || t.payload?._collabBinding)){
+      row.appendChild(mk('提交审阅', '', 'collab-submit'));
+    }
     if(canApplyMod) row.appendChild(mk('应用到模组', '', 'apply-mod'));
     if(isModTexture || temporary){
       const mb = d.getElementById('mbar');
@@ -2627,8 +2644,8 @@ function renderStatus(){
     $('#sbCount').innerHTML = `<b>${visibleCount()}</b> 项`;
   } else {
     $('#sbPath').innerHTML = `${ws ? esc(ws.name) + ' / ' : ''}<b>${esc(t.title)}</b>`;
-    $('#sbSel').textContent = t.kind === 'anim' ? '动画' : (t.kind === 'block' || t.kind === 'composite') ? '方块' : t.kind === 'entity' ? '实体' : t.kind === 'ctex' ? '自定义纹理' : t.kind === 'tutorial' ? '教程' : (t.kind === 'color' || t.kind === 'recolor' || t.kind === 'variant' || t.kind === 'shortcuts' || t.kind === 'assets' || t.kind === 'models' || t.kind === 'plugins' || t.kind === 'plugin' || t.kind === 'agent') ? '工具' : '纹理';
-    $('#sbCount').innerHTML = t.kind === 'tutorial' ? '<b>10</b> 个章节' : (t.kind === 'color' || t.kind === 'recolor' || t.kind === 'variant' || t.kind === 'shortcuts' || t.kind === 'assets' || t.kind === 'models' || t.kind === 'plugins' || t.kind === 'plugin' || t.kind === 'agent') ? '<b>1</b> 个工具' : (t.kind === 'block' || t.kind === 'composite') ? '<b>1</b> 个方块' : t.kind === 'entity' ? '<b>1</b> 个实体' : '<b>1</b> 项';
+    $('#sbSel').textContent = t.kind === 'anim' ? '动画' : (t.kind === 'block' || t.kind === 'composite') ? '方块' : t.kind === 'entity' ? '实体' : t.kind === 'ctex' ? '自定义纹理' : t.kind === 'tutorial' ? '教程' : (t.kind === 'collab' || t.kind === 'collab-share') ? '团队协作' : (t.kind === 'color' || t.kind === 'recolor' || t.kind === 'variant' || t.kind === 'slicer' || t.kind === 'shortcuts' || t.kind === 'assets' || t.kind === 'models' || t.kind === 'plugins' || t.kind === 'plugin' || t.kind === 'agent') ? '工具' : '纹理';
+    $('#sbCount').innerHTML = t.kind === 'tutorial' ? '<b>11</b> 个章节' : (t.kind === 'collab' || t.kind === 'collab-share') ? '<b>协作</b>' : (t.kind === 'color' || t.kind === 'recolor' || t.kind === 'variant' || t.kind === 'slicer' || t.kind === 'shortcuts' || t.kind === 'assets' || t.kind === 'models' || t.kind === 'plugins' || t.kind === 'plugin' || t.kind === 'agent') ? '<b>1</b> 个工具' : (t.kind === 'block' || t.kind === 'composite') ? '<b>1</b> 个方块' : t.kind === 'entity' ? '<b>1</b> 个实体' : '<b>1</b> 项';
   }
   if(typeof renderQuickRail === 'function') renderQuickRail();
 }

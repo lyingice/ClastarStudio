@@ -1139,12 +1139,52 @@ function findTargetTextureEditorTab(){
     : null;
 }
 
+function shellLoadPickCategory(){
+  const ws = currentWS();
+  if(!ws || ws.assetLibrary){ toast('请先新建或切换到项目工作区'); return null; }
+  const sel = $('#shLiCat');
+  const value = sel ? sel.value : '';
+  if(value === '__new'){
+    const raw = typeof prompt === 'function' ? prompt('新建大分类名称', '') : null;
+    if(raw == null) return null;
+    const name = String(raw).trim();
+    if(!name){ toast('大分类名称不能为空'); return null; }
+    let cat = ws.cats.find(c => c.name === name);
+    if(!cat){
+      cat = { id: uidWs(), name, open: true, cards: [] };
+      ws.cats.push(cat);
+    }
+    return { catId: cat.id, catName: cat.name };
+  }
+  if(value){
+    const cat = ws.cats.find(c => c.id === value);
+    if(cat) return { catId: cat.id, catName: cat.name };
+  }
+  if(ws.cats.length) return { catId: ws.cats[0].id, catName: ws.cats[0].name };
+  return { catId: '', catName: '默认' };
+}
+
 function openShellLoadImageModal(fileName, dataURL, img){
   const iw = img.naturalWidth || img.width || 16;
   const ih = img.naturalHeight || img.height || 16;
   const edTab = findTargetTextureEditorTab();
   const size = textureFrameSize(iw, ih, iw <= 256 ? null : {});
   const preview = {anim:size.frames > 1, texSize:size};
+  const ws = currentWS();
+  const canStore = !!(ws && !ws.assetLibrary);
+  const noWsHint = ws && ws.assetLibrary ? '需先切换到项目工作区' : '需先新建一个工作区';
+  let catOptions = '';
+  if(!canStore){
+    catOptions = '<option value="">' + noWsHint + '</option>';
+  }else if(ws.cats.length){
+    const folderCatId = S.folder && S.folder.catId;
+    const defaultId = folderCatId && ws.cats.some(c => c.id === folderCatId) ? folderCatId : ws.cats[0].id;
+    catOptions = ws.cats.map(cat =>
+      '<option value="' + esc(cat.id) + '"' + (cat.id === defaultId ? ' selected' : '') + '>' + esc(cat.name) + '</option>').join('');
+    catOptions += '<option value="__new">＋ 新建大分类…</option>';
+  }else{
+    catOptions = '<option value="">默认（自动创建）</option><option value="__new">＋ 新建大分类…</option>';
+  }
   $('#dlgTitle').innerHTML = iconSVG('tex', 14) + '加载图像';
   $('#dlgBody').innerHTML =
     '<div class="li-head">' +
@@ -1154,6 +1194,11 @@ function openShellLoadImageModal(fileName, dataURL, img){
         '<div class="li-dim">' + texturePreviewLabel(size) + ' · 像素</div>' +
       '</div>' +
     '</div>' +
+    '<div class="li-cat-row">' +
+      '<label class="li-cat-label" for="shLiCat">存放到大分类</label>' +
+      '<select id="shLiCat" class="li-cat-select"' + (canStore ? '' : ' disabled') + '>' + catOptions + '</select>' +
+    '</div>' +
+    (canStore ? '' : '<div class="li-cat-note">' + noWsHint + '后才能把图像存入仓库。</div>') +
     '<div class="li-sec">添加到项目</div>' +
     '<div class="li-list">' +
       '<button type="button" class="li-item" id="shLiLayer"' + (edTab ? '' : ' disabled') + '>' +
@@ -1166,17 +1211,17 @@ function openShellLoadImageModal(fileName, dataURL, img){
         '<span class="li-txt"><b>参考图像</b><span>' + (edTab ? '载入「' + esc(edTab.title) + '」的参考画布与调色盘' : '需先打开一个纹理或动画标签页') + '</span></span>' +
         '<span class="li-arr">›</span>' +
       '</button>' +
-      '<button type="button" class="li-item" id="shLiAdd"' + (currentWS() ? '' : ' disabled') + '>' +
+      '<button type="button" class="li-item" id="shLiAdd"' + (canStore ? '' : ' disabled') + '>' +
         '<span class="li-ico">' + iconSVG('plus', 15) + '</span>' +
-        '<span class="li-txt"><b>增添图像</b><span>' + (currentWS() ? '作为新卡片存入当前工作区仓库（留在当前视图）' : '需先新建一个工作区') + '</span></span>' +
+        '<span class="li-txt"><b>增添图像</b><span>' + (canStore ? '作为新卡片存入当前工作区仓库（留在当前视图）' : noWsHint) + '</span></span>' +
         '<span class="li-arr">›</span>' +
       '</button>' +
     '</div>' +
     '<div class="li-sec">新建项目</div>' +
     '<div class="li-list">' +
-      '<button type="button" class="li-item" id="shLiEdit"' + (currentWS() ? '' : ' disabled') + '>' +
+      '<button type="button" class="li-item" id="shLiEdit"' + (canStore ? '' : ' disabled') + '>' +
         '<span class="li-ico">' + iconSVG('brush', 15) + '</span>' +
-        '<span class="li-txt"><b>编辑图像</b><span>' + (currentWS() ? '按原始尺寸创建新卡片并立即打开编辑' : '需先新建一个工作区') + '</span></span>' +
+        '<span class="li-txt"><b>编辑图像</b><span>' + (canStore ? '按原始尺寸创建新卡片并立即打开编辑' : noWsHint) + '</span></span>' +
         '<span class="li-arr">›</span>' +
       '</button>' +
     '</div>' +
@@ -1223,19 +1268,23 @@ function openShellLoadImageModal(fileName, dataURL, img){
   }
   if($('#shLiAdd')){
     $('#shLiAdd').onclick = () => {
+      const target = shellLoadPickCategory();
+      if(!target) return;
       closeDialog();
-      const card = createCardFromImageElement(fileName, img, { stayCurrent: true, openEdit: false });
+      const card = createCardFromImageElement(fileName, img, { stayCurrent: true, openEdit: false, categoryId: target.catId });
       if(card){
         const t = activeTab();
         if(t && t.kind === 'home') renderContent();
-        toast('已增添到当前工作区：' + card.name + '（' + iw + '×' + ih + '）');
+        toast('已增添到当前工作区：' + card.name + '（' + iw + '×' + ih + '）' + (target.catName ? ' · ' + target.catName : ''));
       }
     };
   }
   if($('#shLiEdit')){
     $('#shLiEdit').onclick = () => {
+      const target = shellLoadPickCategory();
+      if(!target) return;
       closeDialog();
-      createCardFromImageElement(fileName, img, { stayCurrent: false, openEdit: true });
+      createCardFromImageElement(fileName, img, { stayCurrent: false, openEdit: true, categoryId: target.catId });
     };
   }
   if($('#shLiTemp')){

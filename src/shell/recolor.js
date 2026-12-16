@@ -331,25 +331,21 @@ function recolorPresetTargets(colors, presetId, paletteColors){
 }
 
 /* ---------------- 颜色提取（精确） ---------------- */
-function recolorExtractExact(imageData){
-  const data = imageData.data;
-  const counts = new Map();
-  let opaque = 0;
-  for(let i=0;i<data.length;i+=4){
-    if(data[i+3] < 128) continue;
-    opaque++;
-    const hex = recolorRgbToHex(data[i], data[i+1], data[i+2]);
-    counts.set(hex, (counts.get(hex) || 0) + 1);
-  }
+/* 色卡 / 调色板排序（与编辑器 ctex.html 的 paletteSortHexes 保持一致）：
+   固定色相桶顺序 gray → red → orange → yellow → green → blue → magenta，
+   桶内按 R+G+B 升序；灰色判定差值和 <74，黄色参考点为 (265,240,0)。
+   这里是“置换”源色的唯一排序入口，修改时必须同步 ctex.html。 */
+function recolorSortPaletteHexes(hexes){
   const groups = { gray:[], red:[], orange:[], yellow:[], green:[], blue:[], magenta:[] };
-  counts.forEach((count, hex) => {
+  hexes.forEach(hex => {
     const rgb = recolorHexToRgb(hex);
+    if(!rgb) return;
     const diff = Math.abs(rgb.r - rgb.g) + Math.abs(rgb.g - rgb.b) + Math.abs(rgb.r - rgb.b);
     if(diff < 74){ groups.gray.push(hex); return; }
     const distances = {
       red:     recolorDist(rgb, {r:250,g:0,b:0}),
       orange:  recolorDist(rgb, {r:240,g:127,b:0}) * 1.4,
-      yellow:  recolorDist(rgb, {r:249,g:240,b:0}) * 1.4,
+      yellow:  recolorDist(rgb, {r:265,g:240,b:0}) * 1.4,
       green:   recolorDist(rgb, {r:0,g:255,b:0}),
       blue:    recolorDist(rgb, {r:0,g:50,b:240}),
       magenta: recolorDist(rgb, {r:255,g:0,b:255}) * 1.4
@@ -361,10 +357,24 @@ function recolorExtractExact(imageData){
   ['gray','red','orange','yellow','green','blue','magenta'].forEach(key => {
     groups[key].sort((a,b) => {
       const ra = recolorHexToRgb(a), rb = recolorHexToRgb(b);
-      return recolorLum(ra) - recolorLum(rb);
+      return (ra.r + ra.g + ra.b) - (rb.r + rb.g + rb.b);
     });
     sorted.push(...groups[key]);
   });
+  return sorted;
+}
+
+function recolorExtractExact(imageData){
+  const data = imageData.data;
+  const counts = new Map();
+  let opaque = 0;
+  for(let i=0;i<data.length;i+=4){
+    if(data[i+3] < 128) continue;
+    opaque++;
+    const hex = recolorRgbToHex(data[i], data[i+1], data[i+2]);
+    counts.set(hex, (counts.get(hex) || 0) + 1);
+  }
+  const sorted = recolorSortPaletteHexes([...counts.keys()]);
   const max = 30;
   return {
     colors: sorted.slice(0, max).map(hex => ({
@@ -419,6 +429,11 @@ function recolorKMeans(pixels, k, maxIterations){
   for(let i=0;i<pixels.length;i++) clusters[assignment[i]].push(pixels[i]);
   return clusters.filter(c => c.length);
 }
+
+function recolorSortClusterColors(colors){
+  /* 与调色板的合并相近色列表一致：主色按像素数降序，同数量按 HEX 稳定排序。 */
+  return colors.sort((a,b) => b.count - a.count || a.hex.localeCompare(b.hex));
+}
 function recolorExtractClusters(imageData, count){
   const data = imageData.data, w = imageData.width, h = imageData.height;
   const step = (w * h > 100000) ? 2 : 1;
@@ -442,7 +457,7 @@ function recolorExtractClusters(imageData, count){
       share: pixelsInCluster.length / total
     };
   });
-  colors.sort((a,b) => recolorLum(recolorHexToRgb(a.hex)) - recolorLum(recolorHexToRgb(b.hex)));
+  recolorSortClusterColors(colors);
   return { colors, unique: colors.length, opaque: total, truncated:false };
 }
 function recolorExtract(imageData, mode, clusterCount){
@@ -539,7 +554,7 @@ function recolorPageHTML(){
             <div class="rec-block">
               <div class="rec-block-head">
                 <h3>颜色对应 <span id="recColorCount" class="rec-count"></span></h3>
-                <span>点目标色打开取色器 · 可吸管 / 微调 · 只换几个先清空</span>
+                <span>源色与色卡同序 · 点目标色打开取色器 · 可吸管 / 微调 · 只换几个先清空</span>
               </div>
               <div class="rec-rows" id="recRows"></div>
             </div>

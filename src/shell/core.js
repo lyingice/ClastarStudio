@@ -43,7 +43,7 @@ function paintIcons(root){
 /* ============================================================
    数据
    ============================================================ */
-const APP_VERSION = '1.1.5';
+const APP_VERSION = '1.2.0';
 const THEMES = [
   {id:'grass',    name:'草原绿',  c:['#4c9a2a','#6fc244','#2f6b1a']},
   {id:'diamond',  name:'钻石蓝',  c:['#2fa8c9','#5fd2ee','#186f88']},
@@ -186,6 +186,55 @@ function openColorStudio(){
   if(exist) activateTab(exist.id);
   else newTab('color', '色彩拓展');
 }
+let tabScrollRafQueued = false;
+function updateTabScroll(ensureActive){
+  const box = $('#tabs');
+  if(!box) return;
+  const strip = box.closest ? box.closest('.tabstrip') : null;
+  const canScroll = Math.max(0, box.scrollWidth - box.clientWidth) > 1;
+  if(strip) strip.classList.toggle('can-scroll', canScroll);
+  const max = Math.max(0, box.scrollWidth - box.clientWidth);
+  if(canScroll && ensureActive !== false){
+    const active = box.querySelector ? box.querySelector('.tab.on') : null;
+    if(active && active.getBoundingClientRect && box.getBoundingClientRect){
+      const br = box.getBoundingClientRect();
+      const ar = active.getBoundingClientRect();
+      const pad = 8;
+      const sl = box.scrollLeft || 0;
+      const itemLeft = ar.left - br.left + sl;
+      const itemRight = itemLeft + ar.width;
+      let next = sl;
+      if(ar.width > box.clientWidth - pad * 2) next = itemLeft - pad;
+      else if(itemLeft < sl + pad) next = itemLeft - pad;
+      else if(itemRight > sl + box.clientWidth - pad) next = itemRight - box.clientWidth + pad;
+      next = Math.max(0, Math.min(max, next));
+      if(next !== sl) box.scrollLeft = next;
+    }
+  }
+  const sl = box.scrollLeft || 0;
+  const left = $('#tabScrollLeft');
+  const right = $('#tabScrollRight');
+  if(left) left.disabled = !canScroll || sl <= 1;
+  if(right) right.disabled = !canScroll || sl >= max - 1;
+}
+function scheduleTabScroll(){
+  if(tabScrollRafQueued) return;
+  tabScrollRafQueued = true;
+  const run = () => { tabScrollRafQueued = false; updateTabScroll(true); };
+  if(typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 0);
+}
+function scrollTabs(dir){
+  const box = $('#tabs');
+  if(!box) return;
+  const step = Math.max(120, box.clientWidth * 0.6) * (dir < 0 ? -1 : 1);
+  if(typeof box.scrollBy === 'function'){
+    box.scrollBy({ left: step, behavior: 'smooth' });
+  } else {
+    const max = Math.max(0, box.scrollWidth - box.clientWidth);
+    box.scrollLeft = Math.max(0, Math.min(max, (box.scrollLeft || 0) + step));
+  }
+}
 function renderTabs(){
   const box = $('#tabs');
   box.innerHTML = S.tabs.map(t => {
@@ -195,6 +244,8 @@ function renderTabs(){
       <span class="x" data-close="${t.id}">${iconSVG('close', 11)}</span>
     </div>`;
   }).join('');
+  updateTabScroll(true);
+  scheduleTabScroll();
 }
 function esc(s){ return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
@@ -298,7 +349,7 @@ function renderContent(){
     return;
   }
 
-  if(t.kind === 'recolor' || t.kind === 'variant' || t.kind === 'shortcuts' || t.kind === 'assets' || t.kind === 'models' || t.kind === 'plugins' || t.kind === 'plugin' || t.kind === 'agent' || t.kind === 'tutorial'){
+  if(t.kind === 'recolor' || t.kind === 'variant' || t.kind === 'slicer' || t.kind === 'shortcuts' || t.kind === 'assets' || t.kind === 'models' || t.kind === 'plugins' || t.kind === 'plugin' || t.kind === 'agent' || t.kind === 'tutorial' || t.kind === 'collab' || t.kind === 'collab-share'){
     document.querySelector('.workspace').classList.add('editing');
     document.body.classList.add('editing');
     repo.classList.remove('on');
@@ -308,12 +359,15 @@ function renderContent(){
     if(!$('#editors > .ed-pane[data-tab="' + t.id + '"]')){
       if(t.kind === 'recolor') mountRecolor(t, eds);
       else if(t.kind === 'variant') mountVariantLab(t, eds);
+      else if(t.kind === 'slicer' && typeof PWSlicer !== 'undefined') PWSlicer.mount(t, eds);
       else if(t.kind === 'shortcuts') PWShortcuts.mountCenter(t, eds);
       else if(t.kind === 'assets') PWAssets.mount(t, eds);
       else if(t.kind === 'models') PWModels.mount(t, eds);
       else if(t.kind === 'plugins') PWPlugins.mountCenter(t, eds);
       else if(t.kind === 'agent') PWAgent.mount(t, eds);
       else if(t.kind === 'tutorial' && typeof PWTutorial !== 'undefined') PWTutorial.mountCenter(t, eds);
+      else if(t.kind === 'collab' && typeof PWCollab !== 'undefined') PWCollab.mount(t, eds);
+      else if(t.kind === 'collab-share' && typeof PWCollab !== 'undefined') PWCollab.mountShare(t, eds);
       else PWPlugins.mount(t, eds);
     }
     return;

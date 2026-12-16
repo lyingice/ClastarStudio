@@ -1220,8 +1220,58 @@ const PWModWorkspace = (() => {
     }
   }
 
+  async function importStagedAsset({ pngDataUrl, mcmetaText = null, resourceLocation = null, title = '' }){
+    if(!pngDataUrl || !String(pngDataUrl).startsWith('data:image/png')) throw new Error('暂存交付缺少有效 PNG 图像。');
+    const targetPath = resourceLocation && resourceLocation.includes(':')
+      ? 'assets/' + resourceLocation.split(':')[0] + '/textures/' + resourceLocation.split(':')[1] + '.png'
+      : null;
+    const activeSessions = [...sessions.values()].filter(s => s.root && s.entries && s.entries.size);
+    if(!activeSessions.length){
+      throw new Error('请先在左侧栏打开并关联目标模组工作区，再导入暂存收据进行预检。');
+    }
+    let chosenSession = null;
+    let chosenPath = null;
+    if(targetPath){
+      for(const s of activeSessions){
+        if(s.entries.has(targetPath)){ chosenSession = s; chosenPath = targetPath; break; }
+      }
+    }
+    if(!chosenSession){
+      chosenSession = activeSessions[0];
+      chosenPath = chosenSession.selectedPath || chosenSession.entries.keys().next().value;
+    }
+    if(!chosenPath || !chosenSession.entries.has(chosenPath)){
+      throw new Error('当前模组工作区未找到可匹配的现有纹理；若是新增文件，请直接从暂存区手动复制到模组目录。');
+    }
+    await run(chosenSession, async () => {
+      if(editorFor(chosenSession, chosenPath)) throw new Error('请先保存并关闭该纹理的画布，再导入暂存收据。');
+      const source = await ModWorkspaceFS.read(chosenSession.root, chosenPath);
+      const current = await draftFor(chosenSession, chosenPath);
+      const parsedMeta = mcmetaText ? parseTextureMcmeta(mcmetaText) : null;
+      const textureId = chosenSession.entries.get(chosenPath).id;
+      const card = await textureCard(pngDataUrl, parsedMeta, title || textureId.split('/').pop().split(':').pop());
+      const base = current?.base || source.fingerprint;
+      const rawMeta = current ? current.sourceMeta : source.mcmeta;
+      await persistDraft(chosenSession, {
+        workspaceId: chosenSession.workspace.id,
+        path: chosenPath,
+        textureId,
+        base,
+        sourceMeta: rawMeta,
+        mcmeta: metaText(card.mcmeta, rawMeta),
+        card,
+        pending: true,
+        revision: uidWs()
+      });
+      chosenSession.notice = '已从协作暂存收据载入草稿，尚未写入磁盘；请核对差异后点「应用到模组」。';
+      show(chosenSession.workspace.id);
+      await select(chosenSession, chosenPath);
+    });
+    return { workspaceId: chosenSession.workspace.id, path: chosenPath };
+  }
+
   const API = {init, mount, unmount, renderRail, show, view, syncStatus, saveEditor, editorWritable, applyEditor,
-    mountHome, resumeLast, openAt, homeSnapshot};
+    mountHome, resumeLast, openAt, homeSnapshot, importStagedAsset};
   try{
     Object.defineProperty(API, '_stateForTests', {value:{
       normalizeUiStore, readUiStore, flushUiStore, patchUiEntry, uiWorkspace,

@@ -4,6 +4,8 @@
 // 不修改 src/ 下任何网页代码。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod collab;
+mod collab_host;
 mod download_settings;
 mod local_packs;
 mod mod_workspace;

@@ -16,13 +16,6 @@
       "source": "plugins/gif-export/manifest.json"
     },
     {
-      "id": "block-library",
-      "name": "MC 方块素材库",
-      "icon": "grid",
-      "description": "读取本地原版资源或导入的 jar / ZIP，自动还原成等距 3D 方块，多选后导入工作区作为可编辑的方块卡片。",
-      "source": "plugins/block-library/manifest.json"
-    },
-    {
       "id": "cover-outline",
       "name": "封面描边",
       "icon": "brush",

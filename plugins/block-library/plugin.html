@@ -21,6 +21,10 @@
   .tb .logo{width:24px;height:24px;display:grid;place-items:center;background:var(--accentd);border:2px solid var(--line);color:#fff;font-weight:700;font-size:9px}
   .tb h1{margin:0;font-size:13px;letter-spacing:.4px}
   .tb .sub{font-size:9px;letter-spacing:2px;color:var(--dim);margin-top:1px}
+  body.embedded-assets .tb{flex:0 0 36px;padding:0 9px;background:#212121}
+  body.embedded-assets .tb .logo,
+  body.embedded-assets .tb > div:nth-child(2),
+  body.embedded-assets #hostState{display:none}
   .tb .right{margin-left:auto;display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:flex-end}
   .pill{font-size:9.5px;background:#2d2d2d;border:1px solid #151515;padding:2px 6px;color:#bdbdbd}
   .btn{height:28px;padding:0 9px;background:#454545;border:2px solid var(--line);color:#eee;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
@@ -203,6 +207,7 @@
       if(!readyResolve) return;
       readyResolve();
       readyResolve = null;
+      if(d.context && d.context.embeddedInAssets) document.body.classList.add('embedded-assets');
       q('#hostState').textContent = '已连接 · ' + ((d.plugin && d.plugin.name) || '宿主');
       boot();
       return;

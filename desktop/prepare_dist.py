@@ -36,6 +36,13 @@ def main():
     count = sum(1 for p in DIST.rglob("*") if p.is_file())
     print(f"Prepared {DIST} ({count} files)")
 
+    for profile in ("release", "debug"):
+        target_dist = HERE / "target" / profile / "dist"
+        if target_dist.exists():
+            shutil.rmtree(target_dist)
+            shutil.copytree(DIST, target_dist)
+            print(f"Synced {target_dist} ({count} files)")
+
 
 if __name__ == "__main__":
     main()

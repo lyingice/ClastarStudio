@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "kind": "minecraft.texture",
+  "title": "海蓝奇点",
+  "resourceLocation": "examplemod:item/sea_singularity",
+  "size": {
+    "width": 16,
+    "height": 256
+  },
+  "animation": {
+    "frameWidth": 16,
+    "frameHeight": 16,
+    "frameCount": 16
+  },
+  "artifacts": {
+    "source": {
+      "format": "pw-texture-source-v1",
+      "sha256": "e8bb4e1e185007e9ba6ff117c59ec9cc8b814e7cea2e2c2e703f54d68c5a1447",
+      "size": 13087
+    },
+    "texture": {
+      "format": "png",
+      "sha256": "d45bc4e7226ee7989831b8760a4f6dffce68031b16351e383362902be6ba3502",
+      "size": 890
+    },
+    "animationMeta": {
+      "format": "mcmeta-json",
+      "sha256": "d199a1d31f4988512e28b0de3df95d6b7511206f3e6a405595c298bb92fd0670",
+      "size": 325
+    }
+  },
+  "note": "同基线并发修改冲突夹具"
+}
