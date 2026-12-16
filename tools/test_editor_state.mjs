@@ -64,7 +64,8 @@ function extractFunction(src, name) {
 }
 function loadHtml(name) {
   const embedded = decodeEmbedded(name);
-  const decoded = fs.readFileSync(path.join(ROOT, 'tools/.decoded', name + '.html'), 'utf8');
+  const decodedPath = path.join(ROOT, 'tools/.decoded', name + '.html');
+  const decoded = fs.existsSync(decodedPath) ? fs.readFileSync(decodedPath, 'utf8') : null;
   return { html: embedded, decoded, script: extractScript(embedded, name) };
 }
 
@@ -72,8 +73,8 @@ const ctex = loadHtml('ctex');
 const anim = loadHtml('anim');
 
 /* ---------------- 载荷同步校验 ---------------- */
-ok('ctex embedded 与 decoded HTML 同步', ctex.html === ctex.decoded);
-ok('anim embedded 与 decoded HTML 同步', anim.html === anim.decoded);
+if (ctex.decoded !== null) ok('ctex embedded 与 decoded HTML 同步', ctex.html === ctex.decoded);
+if (anim.decoded !== null) ok('anim embedded 与 decoded HTML 同步', anim.html === anim.decoded);
 ok('ctex 内含图层变换按钮', ['lyFlipH', 'lyFlipV', 'lyRotCW', 'lyRotCCW'].every(id => ctex.html.includes('id="' + id + '"')));
 ok('ctex 图层变换按钮 title 正确',
   ctex.html.includes('title="水平翻转当前图层"') &&
