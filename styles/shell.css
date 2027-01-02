@@ -256,6 +256,16 @@
     box-shadow:inset 0 2px 0 #00000060}
   .dlg-input:focus{border-color:var(--accent)}
   .hintline{font-size:11px;color:#8a8a8a;margin-top:-4px}
+  .wm-hint{display:none;margin:0 0 10px;padding:8px 10px;background:#2f2f2f;border:2px solid #151515;
+    font-size:11px;line-height:1.75;color:#a9a9a9;text-align:left}
+  .wm-hint.on{display:block}
+  .wm-hint>b{display:block;color:#e6e6e6;font-weight:600}
+  .wm-hint>span{display:block}
+  .wm-hint .wm-target{color:#d6c48a;margin-top:2px}
+  .wm-hint .wm-status{margin-top:3px;padding-left:8px;border-left:3px solid #555;color:#a9a9a9}
+  .wm-hint .wm-status[data-kind="err"]{border-left-color:#c95b5b;color:#ffb4a8}
+  .wm-hint .wm-status[data-kind="warn"]{border-left-color:#d6a14b;color:#f0d21b}
+  .wm-hint .wm-status[data-kind="ok"]{border-left-color:var(--accent2);color:#a8e08a}
   .grid.list{flex-direction:column;gap:6px}
   .grid.list .card{width:100%;display:flex;align-items:center;gap:12px;padding:6px 10px}
   .grid.list .thumb{width:44px;height:44px;aspect-ratio:auto;flex:0 0 44px}

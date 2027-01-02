@@ -290,6 +290,43 @@ const PWImport = (() => {
     return {};
   }
 
+  /* 白模图集的存档约定：激活自定义模型时图集在 armor.textures.atlas；
+     切回人形/其它 profile 后 custom 仍保留，图集在 armor.custom.textures.atlas。 */
+  function armorAtlasUrl(card){
+    const arm = card && card.armor;
+    if(!arm) return null;
+    const t = arm.textures || {};
+    const custom = (arm.custom && typeof arm.custom === 'object') ? arm.custom : null;
+    const customAtlas = custom && custom.textures && typeof custom.textures.atlas === 'string' && custom.textures.atlas
+      ? custom.textures.atlas : null;
+    const activeAtlas = typeof t.atlas === 'string' && t.atlas ? t.atlas : null;
+    /* 白模当前激活时 profile 固定为 imported，armor.textures.atlas 才是当前有效图集；
+       切回人形或第三方模板后 custom 仍保留，此时仅用 custom.textures.atlas，
+       不能把第三方模板自己的 atlas 槽误标成白模图集。 */
+    if(arm.profile === 'imported') return activeAtlas || customAtlas || null;
+    if(customAtlas) return customAtlas;
+    if(!custom && arm.profile === 'humanoid') return activeAtlas || null;
+    return null;
+  }
+  function assetKindLabel(asset){
+    if(!asset) return '纹理';
+    if(asset.kind === 'armor') return asset.slot === 'atlas' ? '白模图集' : '盔甲层';
+    if(asset.kind === 'composite') return '复合面';
+    if(asset.kind === 'atlas') return '复合整图';
+    if(asset.kind === 'block') return '方块材质';
+    return '纹理';
+  }
+  function assetMatchesQuery(asset, query){
+    if(!asset) return false;
+    const q = String(query || '').trim().toLowerCase();
+    if(!q) return true;
+    const hay = [
+      asset.name, asset.ws && asset.ws.name, asset.cat && asset.cat.name, asset.label,
+      asset.kind === 'armor' && asset.slot === 'atlas' ? '白模 白模图集 图集 atlas' : ''
+    ].filter(Boolean).join(' ').toLowerCase();
+    return q.split(/\s+/).every(term => hay.includes(term));
+  }
+
   function collectAssets(){
     const out = [];
     WS.forEach(w => {
@@ -305,6 +342,8 @@ const PWImport = (() => {
             const t = c.armor.textures || {};
             const order = c.armor.profile === 'humanoid' ? ['layer1','layer2'] : ['body'];
             order.forEach(s => { if(t[s]) push(t[s], 'armor', s, s === 'layer1' ? '层 1' : s === 'layer2' ? '层 2' : '主体'); });
+            const atlas = armorAtlasUrl(c);
+            if(atlas) push(atlas, 'armor', 'atlas', '白模图集');
           } else if(c.composite){
             const t = c.composite.sources || [];
             t.forEach((url, i) => { if(url) push(url, 'composite', i, '面 ' + (i + 1)); });
@@ -357,7 +396,7 @@ const PWImport = (() => {
           (opts.onTemporary ? '<select id="libPickMode" aria-label="素材使用方式"><option value="import">导入当前编辑器</option><option value="temporary">临时编辑副本</option></select>' : '') +
         '</div>' +
         '<div class="picker-grid" id="libPickGrid"></div>' +
-        '<div class="pack-foot"><span class="picker-hint">只显示仓库里已经有图片的纹理 / 材质 / 盔甲层</span>' +
+        '<div class="pack-foot"><span class="picker-hint">只显示仓库里已经有图片的纹理 / 材质 / 盔甲层 / 白模图集</span>' +
           '<button class="btn light" data-close>取消</button></div>' +
       '</div>';
     document.body.appendChild(mask);
@@ -372,8 +411,7 @@ const PWImport = (() => {
       grid.innerHTML = '<div class="picker-empty">仓库里还没有可用图片。<br>先导入 PNG，或新建一张纹理。</div>';
     }
     function render(){
-      const q = query.trim().toLowerCase();
-      const list = all.filter(a => !q || (a.name + ' ' + a.ws.name + ' ' + a.cat.name + ' ' + (a.label || '')).toLowerCase().includes(q));
+      const list = all.filter(a => assetMatchesQuery(a, query));
       if(!list.length){
         grid.innerHTML = '<div class="picker-empty">没有匹配的图片</div>';
         return;
@@ -383,7 +421,7 @@ const PWImport = (() => {
           '<span class="pick-thumb">' + (a.card.packId ? PWAssets.packPreviewHTML(a.card)
             : texturePreviewHTML(libraryAssetTexture(a), a.kind === 'texture' ? a.card.thumb || a.url : a.url || a.card.thumb, {lazy:true, full:a.url})) + '</span>' +
           '<span class="pick-info"><b>' + esc(a.name) + '</b><span>' + esc(a.ws.name) + ' · ' + esc(a.cat.name) + '</span></span>' +
-          '<span class="pick-kind">' + esc(a.kind === 'armor' ? '盔甲层' : a.kind === 'composite' ? '复合面' : a.kind === 'atlas' ? '复合整图' : a.kind === 'block' ? '方块材质' : '纹理') + '</span>' +
+          '<span class="pick-kind">' + esc(assetKindLabel(a)) + '</span>' +
         '</button>').join('');
       if(list.length > 300) grid.insertAdjacentHTML('beforeend', '<div class="picker-empty">只显示前 300 张，请用搜索缩小范围</div>');
     }
@@ -451,6 +489,6 @@ const PWImport = (() => {
     }, true);
   }
 
-  return {importZip, openLibraryPicker, collectAssets, libraryAssetTexture, classify, encodeImage, bindGlobal};
+  return {importZip, openLibraryPicker, collectAssets, libraryAssetTexture, armorAtlasUrl, assetMatchesQuery, assetKindLabel, classify, encodeImage, bindGlobal};
 })();
 document.addEventListener('DOMContentLoaded', () => { try{ PWImport.bindGlobal(); }catch(e){} });

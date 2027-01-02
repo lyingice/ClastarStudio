@@ -130,7 +130,12 @@ public class MainActivity extends Activity {
                 if (pendingFiles != null) { pendingFiles.onReceiveValue(null); pendingFiles = null; }
                 pendingFiles = cb;
                 try {
-                    startActivityForResult(params.createIntent(), REQ_FILE);
+                    // Android 不识别 .bbmodel 及其组合后缀 .geo.json，会把文件当作 BIN 过滤掉；
+                    // 放开系统选择器，具体格式仍由前端白模导入校验。
+                    Intent pick = params.createIntent();
+                    pick.setType("*/*");
+                    pick.removeExtra(Intent.EXTRA_MIME_TYPES);
+                    startActivityForResult(pick, REQ_FILE);
                     return true;
                 } catch (Exception e) {
                     pendingFiles = null;

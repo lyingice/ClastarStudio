@@ -303,13 +303,14 @@ function selectWorkspace(id){
   if(!t || t.kind !== 'home') goHome();
   else { renderContent(); renderStatus(); }
 }
-function newWorkspace(){
+function newWorkspace(after){
   askName('新建工作区', '新工作区 ' + (projectWorkspaces().length + 1), name => {
     const w = { id: uidWs(), name, cats: [{ id: uidWs(), name: '默认', open: true, cards: [] }] };
     WS.push(w);
     saveData();
     selectWorkspace(w.id);
     toast(`已新建工作区「${name}」`);
+    if(typeof after === 'function') after(w);
   });
 }
 function deleteWorkspace(w){
@@ -353,6 +354,7 @@ function homeHTML(){
         <label class="search">${iconSVG('search', 12)}
           <input id="q" placeholder="搜索…" value="${esc(S.query)}">
         </label>
+        <button class="btn" id="btnWhiteModelDirect" title="导入 Blockbench .bbmodel 或 Bedrock .geo.json 白模">导入白模</button>
         <button class="btn" id="btnSort">排序：${S.sort==='name'?'名称':S.sort==='type'?'类型':'默认'}</button>
         <button class="btn" id="btnMode">${S.mode==='grid'?'网格':'列表'}</button>
         <button class="btn ${S.selectMode?'pri':''}" id="btnSelect">${S.selectMode?'多选中':'多选'}</button>
@@ -626,6 +628,9 @@ function bindHome(){
   if($('#wsAddBig')) $('#wsAddBig').onclick = () => newWorkspace();
   if($('#welColor')) $('#welColor').onclick = openColorStudio;
   if($('#welTutorial')) $('#welTutorial').onclick = () => { if(typeof PWTutorial !== 'undefined') PWTutorial.openManual(); };
+  if($('#btnWhiteModelDirect')) $('#btnWhiteModelDirect').onclick = () => {
+    if(typeof openWhiteModelImportDialog === 'function') openWhiteModelImportDialog();
+  };
   if($('#btnSelect')) $('#btnSelect').onclick = () => setSelectMode(!S.selectMode);
   if($('#msAll')) $('#msAll').onclick = () => {
     visiblePickIds().forEach(id => S.picked.add(id));

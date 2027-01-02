@@ -162,14 +162,16 @@ const PWTutorial = (() => {
         {
           title: '导入外部白模（Blockbench .bbmodel / Bedrock .geo.json）',
           badge: '白模 → 贴图',
-          action: { id: 'new_content', label: '新建实体' },
+          action: { id: 'new_content', pick: 'white_model', label: '导入白模' },
           summary: '载入外部生物白模，按模型的真实 UV 在像素工坊里画贴图；支持分组 / 骨骼 rest 旋转、box UV 与逐面 UV，贴图尺寸自动取自模型。',
           steps: [
-            '在「＋ 新建内容」展开 <b>实体</b>，选择「导入白模」后点创建，直接选 <code>.bbmodel</code> 或 <code>.geo.json</code> 即可生成白模实体卡片；已有实体卡片里也可点顶栏 <b>导入白模</b>，或把模型文件拖进画布。',
+            '点本卡片右上角 <b>导入白模</b> 直达，或在创作工作区顶栏点 <b>导入白模</b>，也可从「＋ 新建内容」展开 <b>实体</b> 选择「导入白模」；直接选 <code>.bbmodel</code> 或 <code>.geo.json</code> 即可生成白模实体卡片。已有实体卡片里也可点顶栏 <b>导入白模</b>，或把模型文件拖进画布。',
             '实体预览会显示白模：自带贴图的模型直接贴图，未带贴图的模型自动生成 <code>#e8e8e8</code> 白色底图；尺寸取自模型 resolution / texture_width × texture_height。',
-            '点 <b>✎ / 绘画</b> 进入纹理工作室（带 UV 辅助框与右侧实时「实体预览」），或点 <b>导入纹理</b> 换上同尺寸的白色 / 已有 PNG；画完点 <b>应用回白模</b>。',
+            '点 <b>✎ / 绘画</b> 进入纹理工作室（带 UV 辅助框与右侧实时「实体预览」），或点 <b>导入纹理</b> 换上同尺寸的白色 / 已有 PNG；画完点 <b>应用回白模</b>（仅写回实体工坊草稿，还需再点 <b>保存回仓库</b>）。',
             '点 <b>保存回仓库</b> 会同时保存白模与贴图；重新打开卡片仍可继续 3D 预览、旋转与绘画。当前支持静态 rest 姿态预览（不播放动画），单张贴图最多 2048×2048、方块 ≤ 4000。'
-          ]
+          ],
+          tip: '「应用回白模」只更新实体工坊草稿，必须再在实体标签页点「保存回仓库」才会写入仓库卡片。资源包 ZIP 目前只导出白模贴图，不含 .bbmodel / .geo.json 白模几何；需保留白模模型时请用「设置 → 导出数据」的 JSON 工作区备份（包含几何与贴图）。',
+          tipKind: 'warn'
         }
       ]
     },
@@ -509,16 +511,19 @@ const PWTutorial = (() => {
     }
   }
 
-  function runAction(id){
+  function runAction(id, opts){
     if(id === 'home'){ if(typeof goHome === 'function') goHome(); return; }
     if(id === 'new_ws'){ if(typeof newWorkspace === 'function') newWorkspace(); return; }
     if(id === 'new_content'){
+      const options = (opts && typeof opts === 'object') ? opts : {};
       if(typeof currentWS === 'function' && !currentWS()){
         toast('先新建一个工作区，就能创建内容了');
-        if(typeof newWorkspace === 'function') newWorkspace();
+        if(typeof newWorkspace === 'function'){
+          newWorkspace(() => { if(typeof openNewDialog === 'function') openNewDialog(null, options); });
+        }
         return;
       }
-      if(typeof openNewDialog === 'function') openNewDialog();
+      if(typeof openNewDialog === 'function') openNewDialog(null, options);
       return;
     }
     if(id === 'new_content_or_ws'){
@@ -717,7 +722,8 @@ const PWTutorial = (() => {
       ? '<div class="tut-tip ' + (card.tipKind === 'warn' ? 'warn' : '') + '">' + card.tip + '</div>'
       : '';
     const actHtml = card.action
-      ? '<button type="button" class="btn sm pri" data-tut-action="' + esc(card.action.id) + '">' + esc(card.action.label) + '</button>'
+      ? '<button type="button" class="btn sm pri" data-tut-action="' + esc(card.action.id) + '"' +
+        (card.action.pick ? ' data-tut-pick="' + esc(card.action.pick) + '"' : '') + '>' + esc(card.action.label) + '</button>'
       : '';
     return '<article class="tut-card">' +
       '<div class="tut-card-head"><b>' + (idx + 1) + '. ' + esc(card.title) + '</b>' +
@@ -782,7 +788,7 @@ const PWTutorial = (() => {
     });
 
     bodyEl.querySelectorAll('[data-tut-action]').forEach(btn => {
-      btn.onclick = () => runAction(btn.dataset.tutAction);
+      btn.onclick = () => runAction(btn.dataset.tutAction, btn.dataset.tutPick ? { pick: btn.dataset.tutPick } : null);
     });
   }
 

@@ -126,6 +126,25 @@ function skinCSS(){
       color:#bdbdbd!important;font:9px/1 ui-monospace,Consolas,monospace!important;
       vertical-align:1px!important;box-shadow:none!important;letter-spacing:0!important;
     }
+
+    /* 白模导入格式/限制提示（由外壳注入实体工坊） */
+    .pw-wm-note{flex:0 0 auto;padding:6px 12px;background:#222;border-bottom:2px solid #101010;
+      color:#a9a9a9;font-size:11px;line-height:1.55}
+    .pw-wm-note .pw-wm-head{color:#e6e6e6;font-weight:600}
+    .pw-wm-note .pw-wm-lines{margin-top:1px}
+    .pw-wm-note .pw-wm-status{margin-top:3px;padding-left:8px;border-left:3px solid #555;color:#a9a9a9}
+    .pw-wm-note .pw-wm-status[data-kind="err"]{border-left-color:#c95b5b;color:#ffb4a8}
+    .pw-wm-note .pw-wm-status[data-kind="warn"]{border-left-color:#d6a14b;color:#f0d21b}
+    .pw-wm-note .pw-wm-status[data-kind="ok"]{border-left-color:var(--accent2);color:#a8e08a}
+    body.preview-mode .pw-wm-note{display:none!important}
+
+    /* 触屏绘画工具竖条里的“应用回…”按钮（ctex 的 #mBar 是窄列） */
+    #mBar button.pw-mobile-apply{
+      display:flex!important;align-items:center!important;justify-content:center!important;
+      text-align:center!important;font-size:10px!important;line-height:1.15!important;
+      padding:2px 1px!important;white-space:normal!important;word-break:break-all!important;
+      min-height:44px!important;
+    }
   `;
 }
 function rethemeFrame(fr){
@@ -698,6 +717,7 @@ function mountEditor(t, host){
     }catch(e){}
     clearDirty(t);
     injectEditorActions(fr, t);
+    if(t.kind === 'entity') wireWhiteModelWorkshop(fr, t);
     if(typeof PWExtensions !== 'undefined') PWExtensions.sendToFrame(fr);
     if(typeof PWShortcuts !== 'undefined'){ PWShortcuts.sendToFrame(fr); PWShortcuts.decorateFrame(fr, t); PWShortcuts.bindFrame(fr, t); }
     if(texture) loadTextureEditor(fr, t);
@@ -1216,6 +1236,10 @@ function openReferenceLibrary(fr){
   });
 }
 
+function editorMobileBar(d){
+  if(!d) return null;
+  return d.getElementById('mbar') || d.getElementById('mBar');
+}
 function injectEditorActions(fr, t){
   try{
     const d = fr.contentDocument;
@@ -1233,6 +1257,9 @@ function injectEditorActions(fr, t){
     const temporary = !!t.payload?._temp;
     const canApplyMod = isModTexture && PWModWorkspace.editorWritable(t);
     const paintLabel = isCreatePaint ? '机械动力' : isCompositePaint ? '复合纹理' : isArmorPaint ? ((t.payload.armorPaint && t.payload.armorPaint.label) || '盔甲') : '方块';
+    const paintApplyTitle = isArmorPaint
+      ? ('把绘画结果应用回' + paintLabel + '实体草稿（之后还需在实体标签页点「保存回仓库」）')
+      : ('把绘画结果应用回' + paintLabel + '材质');
     const hasOriginal = isPaint && typeof paintOriginal === 'function' ? !!paintOriginal(t) : false;
     const applyPaint = tt => {
       if(isCreatePaint) applyPaintToCreate(tt);
@@ -1245,7 +1272,7 @@ function injectEditorActions(fr, t){
       b.textContent = label;
       if(cls) b.className = cls;
       b.dataset.shell = act;
-      b.title = act === 'save' ? (isModTexture ? '保存图层和动画草稿，不修改模组文件' : isPaint ? '把绘画结果应用回' + paintLabel + '材质' : temporary ? '另存到当前创作工作区，原素材不变' : '把编辑器里的内容写回这张卡')
+      b.title = act === 'save' ? (isModTexture ? '保存图层和动画草稿，不修改模组文件' : isPaint ? paintApplyTitle : temporary ? '另存到当前创作工作区，原素材不变' : '把编辑器里的内容写回这张卡')
         : act === 'apply-mod' ? '比较草稿和磁盘文件，确认后才应用到模组'
         : act === 'collab-submit' ? '固定当前画布快照并提交到团队审阅队列'
         : act === 'slice-atlas' ? '把当前画布发送到「大图拆卡」，批量拆成多张纹理或方块卡片'
@@ -1291,10 +1318,16 @@ function injectEditorActions(fr, t){
     }
     if(canApplyMod) row.appendChild(mk('应用到模组', '', 'apply-mod'));
     if(isModTexture || temporary){
-      const mb = d.getElementById('mbar');
+      const mb = editorMobileBar(d);
       if(mb){
-        mb.appendChild(mk(saveLabel, 'pri', 'save'));
-        if(canApplyMod) mb.appendChild(mk('应用到模组', '', 'apply-mod'));
+        const ms = mk(saveLabel, 'pri', 'save');
+        if(mb.id === 'mBar') ms.classList.add('pw-mobile-apply');
+        mb.appendChild(ms);
+        if(canApplyMod){
+          const ma = mk('应用到模组', '', 'apply-mod');
+          if(mb.id === 'mBar') ma.classList.add('pw-mobile-apply');
+          mb.appendChild(ma);
+        }
       }
       d.addEventListener('keydown', e => {
         if((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's'){
@@ -1303,16 +1336,17 @@ function injectEditorActions(fr, t){
         }
       }, true);
     }
-    /* 手机端：底部栏直接放一个应用按钮 */
+    /* 手机端：触屏工具栏直接放一个应用按钮（ctex 的工具栏 id 是 mBar） */
     if(isPaint){
-      const mb = d.getElementById('mbar');
+      const mb = editorMobileBar(d);
       if(mb && !mb.querySelector('[data-shell="apply-mobile"]')){
         const bm = d.createElement('button');
         bm.textContent = '应用回' + paintLabel;
         bm.className = 'pri';
         bm.dataset.shell = 'apply-mobile';
-        bm.title = '把绘画结果应用回' + paintLabel + '材质';
+        bm.title = paintApplyTitle;
         bm.addEventListener('click', () => applyPaint(t));
+        if(mb.id === 'mBar') bm.classList.add('pw-mobile-apply');
         mb.appendChild(bm);
       }
     }
@@ -1667,8 +1701,13 @@ function applyPaintToBlock(t, opts){
 /* ---------------- 盔甲材质的绘画标签（64×32，用自定义画布编辑） ---------------- */
 function openArmorPaint(et, d){
   if(!et || !d) return;
+  const gen = (d.templateGen === undefined || d.templateGen === null) ? null : Number(d.templateGen);
+  const entityFrame = et._frame || null;
+  const entityWindow = entityFrame ? entityFrame.contentWindow : null;
   const exist = S.tabs.find(t => t.kind === 'ctex' && t.payload && t.payload.armorPaint &&
-    t.payload.armorPaint.entityTab === et.id && t.payload.armorPaint.slot === d.slot);
+    t.payload.armorPaint.entityTab === et.id && t.payload.armorPaint.slot === d.slot &&
+    t.payload.armorPaint.templateGen === gen &&
+    (!t.payload.armorPaint._entityFrame || t.payload.armorPaint._entityFrame === entityFrame));
   if(exist){ activateTab(exist.id); return; }
   const profileId = d.profile || 'humanoid';
   const profile = profileId === 'humanoid' ? null : ((typeof PWEntityProfiles !== 'undefined') ? PWEntityProfiles.get(profileId) : null);
@@ -1685,33 +1724,78 @@ function openArmorPaint(et, d){
         textures:d.textures || { [d.slot]: d.data }
       } : null));
   const isCustom = !!(custom && custom.model && !profile);
+  const width = Math.max(1, Math.min(2048, Math.round(+d.width || 64)));
+  const height = Math.max(1, Math.min(2048, Math.round(+d.height || 32)));
   const payload = {
     id:'paint' + Date.now().toString(36),
     name:'绘画 · ' + (d.name || d.slot),
     full:d.data,
-    ctex:{w:Math.max(1, Math.min(2048, +d.width || 64)), h:Math.max(1, Math.min(2048, +d.height || 32))},
+    ctex:{w:width, h:height},
     guide:d.guide || null,
-    armorPaint:{ entityTab:et.id, slot:d.slot, name:d.name || d.slot, label:isCustom ? '白模' : '盔甲' },
+    armorPaint:{
+      entityTab:et.id, entityCardId:(et.payload && et.payload.id) || null,
+      slot:d.slot, name:d.name || d.slot, label:isCustom ? '白模' : '盔甲',
+      width, height, templateGen:gen,
+      _entityFrame:entityFrame, _entityWindow:entityWindow
+    },
     armorPreview
   };
   newTab('ctex', payload.name, payload);
 }
 function applyPaintToArmor(t){
-  const fr = t._frame;
-  const ap = t.payload && t.payload.armorPaint;
-  if(!fr || !ap) return;
-  const et = S.tabs.find(x => x.id === ap.entityTab);
-  if(!et || !et._frame){ toast('盔甲标签已经关闭，贴图没有应用'); return; }
+  const fr = t && t._frame;
+  const ap = t && t.payload && t.payload.armorPaint;
+  if(!fr || !ap) return false;
+  const fail = reason => { toast('应用失败：' + reason); return false; };
   try{
-    const cv = fr.contentWindow.CT.buildStripCanvas();
-    if(!cv) throw new Error('no canvas');
-    const url = cv.toDataURL();
-    et._frame.contentWindow.postMessage({__pwArmor:1, type:'set-texture', slot:ap.slot, data:url}, '*');
+    const ct = fr.contentWindow && fr.contentWindow.CT;
+    if(!ct) return fail('绘画编辑器未就绪，草稿已保留');
+    const size = typeof ct.getSize === 'function' ? ct.getSize() : null;
+    if(!size) return fail('无法读取画布尺寸，草稿已保留');
+    const frames = Number(size.frames);
+    if(frames !== 1) return fail('只支持单帧贴图，当前画布为 ' + (Number.isFinite(frames) ? frames : '?') + ' 帧；草稿已保留');
+    const w = Math.round(+size.w || 0), h = Math.round(+size.h || 0);
+    if(!ap.width || !ap.height) return fail('缺少原槽位尺寸记录，请重新从实体工坊打开绘画');
+    if(w !== ap.width || h !== ap.height){
+      return fail('贴图尺寸不匹配：打开时为 ' + ap.width + '×' + ap.height + '，当前画布为 ' + w + '×' + h + '；草稿已保留');
+    }
+    const et = S.tabs.find(x => x.id === ap.entityTab);
+    if(!et || et.kind !== 'entity' || !et._frame) return fail('父实体标签已关闭，草稿已保留');
+    if(ap._entityFrame && et._frame !== ap._entityFrame){
+      return fail('父实体已重新打开或更换，请从当前实体工坊重新打开绘画；草稿已保留');
+    }
+    if(ap.entityCardId && et.payload && et.payload.id !== ap.entityCardId){
+      return fail('父实体卡片已更换，请从当前实体工坊重新打开绘画；草稿已保留');
+    }
+    const ew = et._frame.contentWindow;
+    if(!ew || (ap._entityWindow && ew !== ap._entityWindow)){
+      return fail('父实体页面已重新载入，请从当前实体工坊重新打开绘画；草稿已保留');
+    }
+    const es = ew.ES;
+    if(!es || typeof es.writeArmorPaint !== 'function') return fail('实体工坊校验接口不可用，无法确认写入；草稿已保留');
+    if(typeof ct.buildStripCanvas !== 'function') return fail('绘画编辑器未就绪，草稿已保留');
+    const cv = ct.buildStripCanvas();
+    if(!cv) return fail('画布为空，无法应用');
+    const url = cv.toDataURL('image/png');
+    if(!url || url === 'data:,') return fail('画布过大，无法生成 PNG；草稿已保留');
+    const res = es.writeArmorPaint({
+      slot:ap.slot, name:ap.name || ap.slot,
+      width:ap.width, height:ap.height,
+      templateGen:ap.templateGen,
+      data:url
+    });
+    if(!res || res.ok !== true){
+      return fail(((res && res.reason) || '实体拒绝写入') + '；草稿已保留');
+    }
     clearDirty(t);
+    try{ ct.markSaved(); }catch(_){}
     activateTab(et.id);
     closeTab(t.id, true);
-    toast('已应用回' + (ap.label || '盔甲') + '：' + ap.name);
-  }catch(e){ toast('应用失败：' + (e && e.message || '未知错误')); }
+    toast('已应用回' + (ap.label || '盔甲') + '草稿：' + ap.name + '（仅写入实体草稿，请再点「保存回仓库」）');
+    return true;
+  }catch(e){
+    return fail((e && e.message) || '未知错误');
+  }
 }
 
 /* ---------------- 复合方块来源纹理的绘画标签 ---------------- */
@@ -2265,9 +2349,61 @@ const ENTITY_PRESETS = {
   armor: {profile:'humanoid', label:'人形盔甲', badge:'实体', meta:'人形盔甲 · 64×32 · 2 纹理', kind:'vanilla_armor'}
 };
 
-function openNewDialog(catId){
-  dlgPick = 'tex'; dlgNameTouched = false;
-  dlgCat = catId || (cats()[0] && cats()[0].id) || null;
+/* 新建内容弹窗的目标解析：显式大类别优先；通用入口（不带分类）优先沿用当前文件夹所属大类；
+   其余使用现有默认（第一个大类）；都没有则在真正提交成功时再创建默认大类。 */
+let whiteModelDlgCtx = null;
+function whiteModelTargetContext(catId){
+  const ws = (typeof currentWS === 'function') ? currentWS() : null;
+  const cur = (typeof currentFolder === 'function') ? currentFolder() : null;
+  let cat = null;
+  if(catId){
+    cat = (typeof findCat === 'function') ? (findCat(catId) || null) : null;
+    if(!cat && typeof cats === 'function') cat = cats()[0] || null;
+  }else if(cur && cur.cat){
+    cat = cur.cat;
+  }else if(typeof cats === 'function'){
+    cat = cats()[0] || null;
+  }
+  const folder = (cat && cur && cur.cat && cur.cat.id === cat.id && cur.folder) ? cur.folder : null;
+  return { ws, cat, folder, catId: cat ? cat.id : null };
+}
+function whiteModelTargetText(ctx){
+  const wsPart = ctx && ctx.ws && ctx.ws.name ? ('工作区「' + ctx.ws.name + '」') : '工作区（未选择，请先新建工作区）';
+  const catPart = ctx && ctx.cat && ctx.cat.name ? ('大类「' + ctx.cat.name + '」') : '大类「默认分类（创建时新建）」';
+  const folderPart = ctx && ctx.folder && ctx.folder.name ? ('文件夹「' + ctx.folder.name + '」') : '文件夹（无 / 大类别根目录）';
+  return '目标位置：' + wsPart + ' / ' + catPart + ' / ' + folderPart;
+}
+function resolveNewDialogInit(catId, opts){
+  const options = (opts && typeof opts === 'object') ? opts : (typeof opts === 'string' ? { pick:opts } : {});
+  const pick = (typeof options.pick === 'string' && options.pick) ? options.pick : 'tex';
+  const ctx = whiteModelTargetContext(catId);
+  return { pick, catId: ctx.catId, ctx };
+}
+function newDialogPrimaryLabel(pick){
+  return pick === 'white_model' ? '选择模型文件…' : '创建';
+}
+function syncNewDialogPrimaryLabel(){
+  const ok = $('#dlgOk');
+  if(!ok) return;
+  if(ok.dataset && ok.dataset.wmBusy === '1') return;
+  ok.textContent = newDialogPrimaryLabel(dlgPick);
+}
+function openWhiteModelImportDialog(catId){
+  if(typeof currentWS === 'function' && !currentWS()){
+    toast('先新建一个工作区，再导入白模');
+    if(typeof newWorkspace === 'function'){
+      newWorkspace(() => { if(typeof openNewDialog === 'function') openNewDialog(catId || null, { pick:'white_model' }); });
+    }
+    return;
+  }
+  if(typeof openNewDialog === 'function') openNewDialog(catId || null, { pick:'white_model' });
+}
+
+function openNewDialog(catId, opts){
+  const init = resolveNewDialogInit(catId, opts);
+  dlgPick = init.pick; dlgNameTouched = false;
+  dlgCat = init.catId;
+  whiteModelDlgCtx = init.ctx;
   $('#dlgTitle').innerHTML = iconSVG('plus', 14) + '新建内容';
   const pluginEntityProfiles = (typeof PWEntityProfiles !== 'undefined') ? PWEntityProfiles.list() : [];
   const pluginEntityOptions = pluginEntityProfiles.map(profile =>
@@ -2310,6 +2446,7 @@ function openNewDialog(catId){
       '<div class="subopt" data-pick="white_model"><i class="sub-ico">' + iconSVG('entity', 15) + '</i><b>导入白模</b><span>.bbmodel / .geo.json</span></div>' +
       pluginEntityOptions +
     '</div>' +
+    whiteModelDialogHintHTML(init.ctx) +
     '<div class="opt" data-pick="folder"><div class="oi">' + iconSVG('folder',16) + '</div>' +
       '<div class="ot"><b>文件夹</b><span>在大类别里再分一层</span></div></div>' +
     '<div class="opt" data-pick="import"><div class="oi">' + iconSVG('box',16) + '</div>' +
@@ -2328,6 +2465,8 @@ function openNewDialog(catId){
     $$('#dlgBody .subopt').forEach(s => s.classList.toggle('on', s.dataset.pick === pick));
     const cs = $('#ctexSize');
     if(cs) cs.classList.toggle('on', pick === 'ctex');
+    const wmHint = $('#wmHint');
+    if(wmHint) wmHint.classList.toggle('on', pick === 'white_model');
     if(!dlgNameTouched && nameInp){
       const map = { tex:'新建纹理', ctex:'新建自定义纹理', anim:'新建动画', block:'新建方块',
         composite:'新建复合纹理方块', folder:'新建文件夹' };
@@ -2339,6 +2478,7 @@ function openNewDialog(catId){
       }
       if(map[pick]) nameInp.value = map[pick];
     }
+    syncNewDialogPrimaryLabel();
   };
   $$('#dlgBody .opt').forEach(o => o.onclick = () => {
     if(o.dataset.type){
@@ -2370,23 +2510,87 @@ function openNewDialog(catId){
   });
   if($('#ctexW')) $('#ctexW').addEventListener('input', syncCtexPills);
   if($('#ctexH')) $('#ctexH').addEventListener('input', syncCtexPills);
-  setPick('tex');
+  const expandPick = pick => {
+    const isEntity = !!ENTITY_PRESETS[pick] || pick === 'entity' || pick === 'white_model' || pick.startsWith('ep:');
+    const type = (pick === 'tex' || pick === 'ctex') ? 'tex' : isEntity ? 'entity'
+      : (pick === 'block' || pick === 'composite') ? 'block' : '';
+    $$('#dlgBody .subopts').forEach(s => s.classList.toggle('on', !!type && s.id === type + 'Sub'));
+    $$('#dlgBody .opt[data-type]').forEach(x => x.classList.toggle('sub-open', !!type && x.dataset.type === type));
+  };
+  const okBtn = $('#dlgOk');
+  if(okBtn){ okBtn.disabled = false; if(okBtn.dataset) delete okBtn.dataset.wmBusy; }
+  expandPick(init.pick);
+  setPick(init.pick);
   dlgOkFn = doCreate;
-  $('#dlgOk').textContent = '创建';
+  syncNewDialogPrimaryLabel();
   $('#dlgCancel').style.display = '';
   $('#modal').classList.add('on');
   paintIcons($('#modal'));
 }
-function closeDialog(){ $('#modal').classList.remove('on'); if($('#dlgOk')) $('#dlgOk').style.display = ''; if($('#dlgCancel')) $('#dlgCancel').textContent = '取消'; }
+function clearWhiteModelDialogBusy(){
+  const ok = $('#dlgOk');
+  if(!ok) return;
+  if(ok.dataset && ok.dataset.wmBusy === '1'){
+    delete ok.dataset.wmBusy;
+    ok.disabled = false;
+    syncNewDialogPrimaryLabel();
+  }
+}
+function closeDialog(){
+  if(whiteModelPickReq){
+    whiteModelPickReq.cancelled = true;
+    whiteModelPickReq = null;
+  }
+  whiteModelDlgCtx = null;
+  $('#modal').classList.remove('on');
+  if($('#dlgOk')) $('#dlgOk').style.display = '';
+  if($('#dlgCancel')) $('#dlgCancel').textContent = '取消';
+  clearWhiteModelDialogBusy();
+}
 
 /* ---------------- 新建内容 → 实体 → 导入白模：直接选择模型文件并建卡 ---------------- */
+const WHITE_MODEL_MAX_BYTES = 24 * 1024 * 1024;
+const WHITE_MODEL_HINT_TITLE = '仅支持 Blockbench .bbmodel 与 Bedrock .geo.json · 建议优先 .bbmodel';
+const WHITE_MODEL_HINT_LINES = '仅静态 rest 姿态（不播放动画）· 仅单图集（1 张贴图）· 文件 ≤ 24 MB · 方块 ≤ 4000 · 贴图 ≤ 2048×2048';
 let whiteModelPickReq = null;
+function whiteModelDialogHintHTML(targetCtx){
+  return '<div id="wmHint" class="wm-hint">' +
+    '<b>' + WHITE_MODEL_HINT_TITLE + '</b>' +
+    '<span>' + WHITE_MODEL_HINT_LINES + '</span>' +
+    '<span id="wmTarget" class="wm-target">' + esc(whiteModelTargetText(targetCtx)) + '</span>' +
+    '<span id="wmStatus" class="wm-status" data-kind="info">选择文件后才会创建卡片；取消或失败不会清空输入，可再次点击「选择模型文件…」重试。</span>' +
+  '</div>';
+}
 function whiteModelBaseName(fileName){
   let n = String(fileName || '').replace(/\.geo\.json$/i, '').replace(/\.(bbmodel|json)$/i, '').trim();
   n = n.replace(/[\\/:*?"<>|]/g, '_').slice(0, 28);
   return n || '白模';
 }
-function pickWhiteModelFile(name, open, target){
+function setWhiteModelDialogStatus(text, kind){
+  const el = $('#wmStatus');
+  if(!el) return;
+  el.textContent = text || '';
+  el.dataset.kind = kind || 'info';
+}
+function setWhiteModelDialogBusy(busy){
+  const ok = $('#dlgOk');
+  if(!ok) return;
+  if(busy){
+    ok.dataset.wmBusy = '1';
+    ok.disabled = true;
+    ok.style.display = '';
+    ok.textContent = '解析中…';
+  }else if(ok.dataset && ok.dataset.wmBusy === '1'){
+    delete ok.dataset.wmBusy;
+    ok.disabled = false;
+    syncNewDialogPrimaryLabel();
+  }
+}
+function whiteModelDialogAvailable(){
+  const modal = $('#modal');
+  return !!(modal && modal.classList.contains('on') && $('#wmStatus'));
+}
+function pickWhiteModelFile(name, open, ctx){
   let inp = document.getElementById('whiteModelPick');
   if(!inp){
     inp = document.createElement('input');
@@ -2396,21 +2600,104 @@ function pickWhiteModelFile(name, open, target){
     inp.hidden = true;
     document.body.appendChild(inp);
   }
-  whiteModelPickReq = { name, open, target };
+  if(whiteModelPickReq) whiteModelPickReq.cancelled = true;
+  const c = ctx || {};
+  const req = {
+    name, open,
+    ws:c.ws || null, cat:c.cat || null, folder:c.folder || null,
+    catId:c.catId || (c.cat && c.cat.id) || null,
+    createdDefaultCat:null, defaultCatList:null, commitTarget:null, cancelled:false
+  };
+  whiteModelPickReq = req;
   inp.value = '';
+  setWhiteModelDialogStatus('请选择 .bbmodel / .geo.json 文件；取消不会建卡，输入会保留，可再次点击「选择模型文件…」重试。', 'info');
   inp.onchange = async () => {
     const f = inp.files && inp.files[0];
-    const req = whiteModelPickReq;
+    if(!f || whiteModelPickReq !== req) return;
+    await runWhiteModelImport(f, req);
+  };
+  inp.oncancel = () => {
+    if(whiteModelPickReq !== req) return;
     whiteModelPickReq = null;
-    if(!f || !req) return;
-    await createWhiteModelCard(f, req);
+    if(whiteModelDialogAvailable()){
+      setWhiteModelDialogStatus('已取消文件选择：未创建卡片，输入已保留；可再次点击「选择模型文件…」重试。', 'warn');
+    }
   };
   inp.click();
+}
+function resolveWhiteModelCommitTarget(req){
+  if(!req || !req.ws) return { ok:false, reason:'原工作区不存在' };
+  const ws = req.ws;
+  if(typeof WS !== 'undefined' && Array.isArray(WS) && WS.indexOf(ws) < 0){
+    return { ok:false, reason:'原工作区已删除或移出' };
+  }
+  try{
+    if(typeof currentWS === 'function' && currentWS() !== ws) return { ok:false, reason:'原工作区已切换' };
+  }catch(_){ return { ok:false, reason:'原工作区不可用' }; }
+  if(!Array.isArray(ws.cats)) return { ok:false, reason:'原工作区分类不可用' };
+  if(req.cat){
+    if(ws.cats.indexOf(req.cat) < 0) return { ok:false, reason:'原大类已删除或移动' };
+    if(!Array.isArray(req.cat.cards)) return { ok:false, reason:'原大类内容列表不可用' };
+    if(req.folder){
+      if(req.cat.cards.indexOf(req.folder) < 0 || req.folder.type !== 'folder' || !Array.isArray(req.folder.cards)){
+        return { ok:false, reason:'原文件夹已删除或移动' };
+      }
+      return { ok:true, target:req.folder, createdDefaultCat:null };
+    }
+    return { ok:true, target:req.cat, createdDefaultCat:null };
+  }
+  let cat = ws.cats[0] || null;
+  let created = null;
+  if(!cat){
+    cat = { id:uidWs(), name:'默认', open:true, cards:[] };
+    ws.cats.push(cat);
+    created = cat;
+  }
+  if(!Array.isArray(cat.cards)) return { ok:false, reason:'默认大类内容列表不可用' };
+  return { ok:true, target:cat, createdDefaultCat:created };
+}
+function rollbackWhiteModelCard(req, card){
+  const target = req && req.commitTarget;
+  if(target && Array.isArray(target.cards)){
+    const i = target.cards.indexOf(card);
+    if(i >= 0) target.cards.splice(i, 1);
+  }
+  const dc = req && req.createdDefaultCat;
+  const list = req && req.defaultCatList;
+  if(dc && Array.isArray(list)){
+    const j = list.indexOf(dc);
+    if(j >= 0) list.splice(j, 1);
+  }
+  if(req){ req.createdDefaultCat = null; req.defaultCatList = null; }
+}
+async function runWhiteModelImport(file, req){
+  if(!req || whiteModelPickReq !== req) return false;
+  setWhiteModelDialogBusy(true);
+  setWhiteModelDialogStatus('正在解析白模…（失败不会修改已有内容）', 'info');
+  const res = await createWhiteModelCard(file, req);
+  if(whiteModelPickReq !== req) return false;
+  whiteModelPickReq = null;
+  setWhiteModelDialogBusy(false);
+  if(!whiteModelDialogAvailable()) return false;
+  if(res && res.ok){
+    closeDialog();
+    toast('已导入白模：' + res.card.name + ' · ' + res.card.armor.custom.w + '×' + res.card.armor.custom.h);
+    return true;
+  }
+  if(res && res.cancelled){
+    setWhiteModelDialogStatus('已取消导入：未创建卡片，输入已保留；可再次点击「选择模型文件…」重试。', 'warn');
+    return false;
+  }
+  const err = (res && res.error) || '未知错误';
+  setWhiteModelDialogStatus('导入失败：' + err + '。未创建卡片，输入已保留；请检查格式/限制后再次点击「选择模型文件…」重试。', 'err');
+  toast('导入白模失败：' + err);
+  return false;
 }
 async function createWhiteModelCard(file, req){
   let fr = null;
   try{
-    if(file.size > 24 * 1024 * 1024) throw new Error('文件超过 24 MB');
+    if(!file) throw new Error('没有选择文件');
+    if(file.size > WHITE_MODEL_MAX_BYTES) throw new Error('文件超过 24 MB');
     const text = await new Promise((resolve, reject) => {
       const rd = new FileReader();
       rd.onload = () => resolve(String(rd.result || ''));
@@ -2431,9 +2718,10 @@ async function createWhiteModelCard(file, req){
     const w = fr.contentWindow;
     if(!w || !w.ES || typeof w.ES.importModelText !== 'function') throw new Error('白模解析器未就绪');
     const ok = await w.ES.importModelText(file.name || 'white_model.bbmodel', text);
-    if(!ok) throw new Error('导入被取消');
+    if(!ok) return { ok:false, error:'导入被取消', cancelled:true };
     const snap = w.ES.snapshot();
     if(!snap || !snap.armor || !snap.armor.custom) throw new Error('没有生成白模数据');
+    if(req.cancelled) return { ok:false, error:'导入已取消', cancelled:true };
     const fallback = whiteModelBaseName(file.name);
     const typed = (req.name || '').trim();
     const cardName = (typed && typed !== '新建白模' && typed !== '新建人形盔甲') ? typed : fallback;
@@ -2442,20 +2730,104 @@ async function createWhiteModelCard(file, req){
       meta:(snap.meta || '白模') + ' · 刚刚', badge:'实体', type:'item',
       armor:snap.armor, thumb:snap.thumb
     };
-    req.target.cards.unshift(card);
-    saveData();
+    const resolved = resolveWhiteModelCommitTarget(req);
+    if(!resolved.ok) throw new Error(resolved.reason);
+    const target = resolved.target;
+    if(resolved.createdDefaultCat){
+      req.createdDefaultCat = resolved.createdDefaultCat;
+      req.defaultCatList = Array.isArray(req.ws.cats) ? req.ws.cats : null;
+    }
+    req.commitTarget = target;
+    target.cards.unshift(card);
+    if(!saveData()){
+      rollbackWhiteModelCard(req, card);
+      throw new Error('保存失败（本地存储不可用或空间不足）');
+    }
     if(req.open){
       touchRecent(card);
       newTab('entity', card.name, card);
-    } else {
+    }else{
       refreshList();
     }
-    toast('已导入白模：' + card.name + ' · ' + snap.armor.custom.w + '×' + snap.armor.custom.h);
+    return { ok:true, card };
   }catch(e){
-    toast('导入白模失败：' + (e && e.message || e));
+    return { ok:false, error:String((e && e.message) || e || '未知错误') };
   }finally{
     if(fr) fr.remove();
   }
+}
+function whiteModelCleanError(msg){
+  return String(msg == null ? '' : msg)
+    .replace(/^白模导入失败[：:]\s*/, '')
+    .replace(/^白模文件/, '文件')
+    .replace(/[。；;]+$/, '');
+}
+function wireWhiteModelWorkshop(fr, t){
+  try{
+    if(!fr || !t || t.kind !== 'entity') return false;
+    const d = fr.contentDocument, w = fr.contentWindow;
+    if(!d || !w || !w.ES) return false;
+    if(d.getElementById('pwWmNote')) return true;
+    if(typeof w.importModelFile !== 'function') return false;
+    const note = d.createElement('div');
+    note.id = 'pwWmNote';
+    note.className = 'pw-wm-note';
+    const head = d.createElement('div');
+    head.className = 'pw-wm-head';
+    head.textContent = '导入白模：' + WHITE_MODEL_HINT_TITLE;
+    const lines = d.createElement('div');
+    lines.className = 'pw-wm-lines';
+    lines.textContent = WHITE_MODEL_HINT_LINES;
+    const status = d.createElement('div');
+    status.id = 'pwWmStatus';
+    status.className = 'pw-wm-status';
+    status.dataset.kind = 'info';
+    status.textContent = '导入失败或取消不会改变当前模型与草稿；可在「导入白模」按钮或拖入文件重试。';
+    note.appendChild(head); note.appendChild(lines); note.appendChild(status);
+    const layout = d.querySelector('.layout');
+    const tb = d.querySelector('.tb');
+    if(layout && layout.parentElement) layout.parentElement.insertBefore(note, layout);
+    else if(tb && tb.parentElement) tb.parentElement.insertBefore(note, tb.nextSibling);
+    else if(d.body) d.body.insertBefore(note, d.body.children[0] || null);
+    else return false;
+    const setStatus = (kind, text) => {
+      status.dataset.kind = kind || 'info';
+      status.textContent = text || '';
+    };
+    const btn = d.getElementById('btnModelImport');
+    if(btn && typeof btn.addEventListener === 'function'){
+      btn.addEventListener('click', () => {
+        setStatus('info', '请选择 .bbmodel / .geo.json 文件；取消不会改变当前模型与草稿，可再次点击「导入白模」重试。');
+      });
+    }
+    const fileInput = d.getElementById('fileModel');
+    if(fileInput && typeof fileInput.addEventListener === 'function'){
+      fileInput.addEventListener('change', () => {
+        setStatus('info', '正在解析白模…（失败不会改变当前模型与草稿）');
+      });
+      fileInput.addEventListener('cancel', () => {
+        setStatus('warn', '已取消文件选择：当前模型与草稿未改变；可再次点击「导入白模」或拖入文件重试。');
+      });
+    }
+    if(typeof w.ES.setModelImportListener === 'function'){
+      w.ES.setModelImportListener(result => {
+        try{
+          if(result && result.ok){
+            setStatus('ok', '已导入白模；当前内容已更新，可继续绘画或再次导入。');
+          }else if(result && result.cancelled){
+            setStatus('warn', '已取消导入：当前模型与草稿未改变；可再次点击「导入白模」或拖入文件重试。');
+          }else{
+            const detail = result && (result.error || result.message)
+              ? ('：' + whiteModelCleanError(result.error || result.message)) : '';
+            setStatus('err', '导入失败' + detail + '；当前模型与草稿未改变，可按原入口重试。');
+          }
+        }catch(_){}
+      });
+    }else{
+      setStatus('warn', '实体导入结果回调不可用；导入失败不会改变当前模型与草稿。');
+    }
+    return true;
+  }catch(_){ return false; }
 }
 
 function doCreate(){
@@ -2465,13 +2837,9 @@ function doCreate(){
   if(dlgPick === 'import'){ closeDialog(); $('#filePick').click(); return; }
   if(dlgPick === 'white_model'){
     if(!currentWS()){ closeDialog(); toast('先新建一个工作区'); return; }
-    if(!cats().length) cats().push({ id: uidWs(), name: '默认', open: true, cards: [] });
-    const cat = findCat(dlgCat) || cats()[0];
-    if(!cat){ closeDialog(); toast('先新建一个大类别'); return; }
-    const cur = currentFolder();
-    const target = (cur && cur.cat.id === cat.id) ? cur.folder : cat;
-    closeDialog();
-    pickWhiteModelFile(name, open, target);
+    let ctx = whiteModelDlgCtx;
+    if(!ctx || !ctx.ws) ctx = whiteModelTargetContext(dlgCat);
+    pickWhiteModelFile(name, open, ctx);
     return;
   }
 
